@@ -154,13 +154,14 @@ class CollisionHorizon:
 class MultiStepReturns:
     """Wait for a complete window and optionally aggregate per-aircraft returns."""
 
-    def __init__(self, steps, discount, *, aggregate, collision_returns=False):
+    def __init__(self, steps, discount, *, aggregate, collision_returns=False, window_events=False):
         if steps < 2:
             raise ValueError("Multi-step replay requires a window of at least two decisions")
         self.steps = steps
         self.discount = discount
         self.aggregate = aggregate
         self.collision_returns = collision_returns
+        self.window_events = window_events
         self.pending = deque()
 
     @torch.no_grad()
@@ -182,10 +183,19 @@ class MultiStepReturns:
             if collision is not None:
                 collision = torch.where(item.collision_aircraft, 1.0,
                                         self.discount * torch.where(keep, collision, 0.0))
+        events = first.events
+        if self.window_events and events is not None:
+            events = events.clone()
+            alive = first.graph[-1].clone()
+            for item in (first, *self.pending):
+                episode_alive = alive.any(dim=-1)
+                if item.events is not None:
+                    events = torch.where(episode_alive, torch.maximum(events, item.events), events)
+                alive = alive & ~item.terminal
         last = self.pending[-1]
         gap_phase = (torch.stack((first.gap_phase[:, 0], last.gap_phase[:, 1]), dim=-1)
                      if first.gap_phase is not None and last.gap_phase is not None else first.gap_phase)
-        return replace(first, reward=reward, terminal=terminal, next_graph=last.next_graph,
+        return replace(first, reward=reward, terminal=terminal, next_graph=last.next_graph, events=events,
                        collision_return=collision, next_physical=last.next_physical, gap_phase=gap_phase)
 
 
@@ -509,7 +519,8 @@ class TD3:
                  collision_critic_weight=0.0, collision_critic_warmup=600, expected_mode_risk_loss=False,
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
                  coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
-                 critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000):
+                 critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
+                 condition_raw_critic=False):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
@@ -518,7 +529,15 @@ class TD3:
         self.target_critic = deepcopy(self.critic).eval().requires_grad_(False)
         actor_lr = learning_rate if actor_learning_rate is None else actor_learning_rate
         self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), lr=actor_lr)
-        self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), lr=learning_rate)
+        self.raw_value_heads = None
+        critic_parameters = list(self.critic.parameters())
+        if condition_raw_critic:
+            self.raw_value_heads = torch.nn.ModuleList(deepcopy(critic.value)
+                                                       for critic in (self.critic.first, self.critic.second))
+            self.target_raw_value_heads = deepcopy(self.raw_value_heads).requires_grad_(False)
+            critic_parameters.extend(self.raw_value_heads.parameters())
+        self.critic_optimizer = torch.optim.AdamW(critic_parameters, lr=learning_rate)
+        self.critic_parameters = critic_parameters
         self.collision_critic_weight = collision_critic_weight
         self.collision_critic_warmup = collision_critic_warmup
         self.collision_critic_target = collision_critic_target
@@ -578,6 +597,17 @@ class TD3:
         self.collision_optimizer.load_state_dict(state["optimizer"])
         self.collision_updates = int(state["updates"])
 
+    def initialize_raw_value_heads(self, state, *, resume=False):
+        """Load a trained raw head, or start with the corresponding protected head."""
+        if state is None:
+            for raw, critic in zip(self.raw_value_heads, (self.critic.first, self.critic.second), strict=True):
+                raw.load_state_dict(critic.value.state_dict())
+            self.target_raw_value_heads.load_state_dict(self.raw_value_heads.state_dict())
+        else:
+            self.raw_value_heads.load_state_dict(state["value_heads"])
+            target = state["target_value_heads"] if resume else state["value_heads"]
+            self.target_raw_value_heads.load_state_dict(target)
+
     @torch.no_grad()
     def commands(self, graph, *, explore=False):
         return self.proposal_and_consensus(graph, explore=explore)[0]
@@ -600,6 +630,12 @@ class TD3:
 
     def update(self, batch, *, actor_batch=None, target_projector=None, actor_projector=None, gap_projector=None):
         active = batch.graph[-1]
+        value_options, target_value_options = {}, {}
+        if self.raw_value_heads is not None:
+            if batch.unprotected is None or (actor_batch is not None and actor_batch.unprotected is None):
+                raise ValueError("Continuation-conditioned Q requires episode-level protection labels")
+            value_options = dict(raw_value_heads=self.raw_value_heads, raw_airspaces=batch.unprotected)
+            target_value_options = dict(raw_value_heads=self.target_raw_value_heads, raw_airspaces=batch.unprotected)
         with torch.no_grad():
             next_policy = self.target_actor(*batch.next_graph)
             next_action = encode_action(next_policy, 0.1)
@@ -610,10 +646,11 @@ class TD3:
                                                     gap_projector=gap_projector, is_gap=next_gap)
             bootstrap = batch.next_graph[-1] & ~batch.terminal
             if self.collision_heads is None or self.collision_critic_target == "observed":
-                q1, q2 = self.target_critic(*batch.next_graph, next_action)
+                q1, q2 = self.target_critic(*batch.next_graph, next_action, **target_value_options)
             else:
                 (q1, risk1), (q2, risk2) = self.target_critic(*batch.next_graph, next_action,
-                                                             risk_heads=self.target_collision_heads)
+                                                             risk_heads=self.target_collision_heads,
+                                                             **target_value_options)
                 if batch.collision_return is None:
                     risk_expected = _collision_target(batch.collision_aircraft, bootstrap, risk1.sigmoid(),
                                                       risk2.sigmoid(), self.bootstrap_discount)
@@ -625,9 +662,10 @@ class TD3:
             expected = batch.reward + self.bootstrap_discount * bootstrap * torch.minimum(q1, q2)
 
         if self.collision_heads is None:
-            first, second = self.critic(*batch.graph, batch.action)
+            first, second = self.critic(*batch.graph, batch.action, **value_options)
         else:
-            (first, logits1), (second, logits2) = self.critic(*batch.graph, batch.action, risk_heads=self.collision_heads)
+            (first, logits1), (second, logits2) = self.critic(*batch.graph, batch.action, risk_heads=self.collision_heads,
+                                                             **value_options)
         error = F.smooth_l1_loss(first, expected, reduction="none") + F.smooth_l1_loss(second, expected, reduction="none")
         critic_loss = _active_mean(error, active)
         self.critic_optimizer.zero_grad(set_to_none=True)
@@ -643,7 +681,7 @@ class TD3:
             self.collision_optimizer.step()
             self.collision_updates += 1
             self.last_collision_loss = risk_loss.detach()
-        torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 5.0)
+        torch.nn.utils.clip_grad_norm_(self.critic_parameters, 5.0)
         self.critic_optimizer.step()
         self.updates += 1
 
@@ -673,12 +711,26 @@ class TD3:
                     value, logits = objective
                     objective = value - self.collision_critic_weight * logits.sigmoid()
                 if self.raw_q_weight and actor_projector is not None:
-                    raw_objective = self.critic.first(*batch.graph, action, risk_head=collision_head)
+                    raw_head = None if self.raw_value_heads is None else self.raw_value_heads[0]
+                    if raw_head is not None:
+                        raw_head.requires_grad_(False)
+                    raw_objective = self.critic.first(*batch.graph, action, risk_head=collision_head,
+                                                      raw_value_head=raw_head)
                     if collision_head is not None:
                         raw_value, raw_logits = raw_objective
                         raw_objective = raw_value - self.collision_critic_weight * raw_logits.sigmoid()
-                    objective = (1.0 - self.raw_q_weight) * objective + self.raw_q_weight * raw_objective
-                actor_loss = -_active_mean(objective, active)
+                    if self.raw_value_heads is None:
+                        objective = (1.0 - self.raw_q_weight) * objective + self.raw_q_weight * raw_objective
+                        actor_loss = -_active_mean(objective, active)
+                    else:
+                        raw_aircraft = batch.unprotected.unsqueeze(-1)
+                        actor_loss = (-(1.0 - self.raw_q_weight) * _active_mean(objective, active & ~raw_aircraft)
+                                      - self.raw_q_weight * _active_mean(raw_objective, active & raw_aircraft))
+                elif self.raw_value_heads is not None:
+                    raw_aircraft = batch.unprotected.unsqueeze(-1)
+                    actor_loss = -_active_mean(objective, active & ~raw_aircraft)
+                else:
+                    actor_loss = -_active_mean(objective, active)
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
@@ -727,6 +779,8 @@ class TD3:
                 self.actor_optimizer.step()
             finally:
                 self.critic.first.requires_grad_(True)
+                if self.raw_value_heads is not None:
+                    self.raw_value_heads[0].requires_grad_(True)
                 if collision_head is not None:
                     collision_head.requires_grad_(True)
         if self.updates % 2 == 0:
@@ -736,6 +790,8 @@ class TD3:
                     targets.insert(0, (self.target_actor, self.actor))
                 if self.collision_heads is not None:
                     targets.append((self.target_collision_heads, self.collision_heads))
+                if self.raw_value_heads is not None:
+                    targets.append((self.target_raw_value_heads, self.raw_value_heads))
                 for target_network, network in targets:
                     torch._foreach_lerp_(tuple(target_network.parameters()), tuple(network.parameters()), self.tau)
         return critic_loss.detach(), None if actor_loss is None else actor_loss.detach()

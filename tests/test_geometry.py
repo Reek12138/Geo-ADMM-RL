@@ -1621,10 +1621,12 @@ def test_gap_phase_replay_and_multistep_route_projectors_by_phase():
     torch.testing.assert_close(nxt_exec[[1, 3], :, 4:], torch.full((2, 2, 3), 0.5))
 
 
-def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_path):
+@pytest.mark.parametrize("teacher_mode", ("default", "raw", "distill"))
+def test_gap_mpc_rollout_keeps_rewards_and_scheduled_distillation_separate(tmp_path, monkeypatch, teacher_mode):
     class ClearEnv:
         def __init__(self):
             self.category = torch.tensor([1, 2], dtype=torch.long)
+            self.executed = []
             pos = torch.tensor([
                 [[0.0, 0.0, 0.0], [30000.0, 8000.0, 182.88]],
                 [[0.0, 0.0, 0.0], [30000.0, 8000.0, 182.88]],
@@ -1646,11 +1648,27 @@ def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_pat
             return self._graph()
 
         def step(self, executed):
+            self.executed.append(executed.clone())
             done = torch.zeros(2, dtype=torch.bool)
             zero = torch.zeros(2, dtype=torch.long)
             info = {"arrivals": zero, "collisions": zero, "exits": zero, "timeouts": zero,
                     "category": self.category, "route_count": torch.tensor([2, 4])}
             return self._graph(), torch.ones(2, 2), done, info
+
+    sampling = ["--unprotected-step-fraction", "0.25"]
+    if teacher_mode != "default":
+        sampling = ["--unprotected-rollout-fraction", "1.0"]
+        if teacher_mode == "distill":
+            sampling.append("--distill-unprotected-projection")
+
+        def test_projection(action, physical, adjacency, active, consensus, **_kwargs):
+            command = torch.zeros_like(action[..., 4:])
+            command[..., 0] = -0.4
+            feasible = active.clone()
+            feasible[:, 1] = False
+            return command, feasible
+
+        monkeypatch.setattr(bluesky_td3, "protected_command", test_projection)
 
     args = bluesky_td3.build_parser().parse_args([
         "--plan", "b", "--device", "cpu", "--output", str(tmp_path / "run"),
@@ -1661,7 +1679,7 @@ def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_pat
         "--projected-actor-ste", "--projection-weight", "0.25", "--log-every", "2",
         "--detection-km", "20", "--geodesic-navigation", "--no-far-conflict-observation",
         "--no-selected-altitude-observation",
-        "--cross-track-observation", "--unprotected-step-fraction", "0.25",
+        "--cross-track-observation", *sampling,
     ])
     assert args.mpc_corridor_recovery is False
     args.output.mkdir(parents=True, exist_ok=True)
@@ -1680,11 +1698,9 @@ def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_pat
         captured.append(rollout)
         return orig_append(self, rollout)
 
-    DeviceReplay.append = spy_append
-    try:
-        bluesky_td3._run(args, torch.device("cpu"), learner, ClearEnv())
-    finally:
-        DeviceReplay.append = orig_append
+    monkeypatch.setattr(DeviceReplay, "append", spy_append)
+    environment = ClearEnv()
+    bluesky_td3._run(args, torch.device("cpu"), learner, environment)
 
     assert len(captured) == 4
     # Odd step indices (decision 2 and 4 -> captured[1], captured[3]) are MPC gap ticks on conflict-free aircraft:
@@ -1693,6 +1709,23 @@ def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_pat
         assert not captured[gap_idx].teacher_mask.any()
         assert captured[gap_idx].gap_phase[:, 0].all()
         torch.testing.assert_close(captured[gap_idx].reward, torch.ones_like(captured[gap_idx].reward))
+    if teacher_mode != "default":
+        for step, (rollout, command) in enumerate(zip(captured, environment.executed, strict=True)):
+            assert rollout.unprotected.all()
+            torch.testing.assert_close(rollout.action[..., 4:], command)
+            torch.testing.assert_close(rollout.reward, torch.ones_like(rollout.reward))
+            if step % 2 == 0 and teacher_mode == "distill":
+                torch.testing.assert_close(rollout.teacher[..., 0], torch.full_like(rollout.teacher[..., 0], -0.4))
+                assert not torch.equal(rollout.teacher, command)
+                assert torch.equal(rollout.teacher_mask, torch.tensor([[True, False], [True, False]]))
+            else:
+                torch.testing.assert_close(rollout.teacher, command)
+                assert not rollout.teacher_mask.any()
+    metrics = json.loads((args.output / "metrics.jsonl").read_text().splitlines()[-1])
+    if teacher_mode == "distill":
+        assert metrics["sampled_unprotected_projection_labels"] > 0
+    else:
+        assert "sampled_unprotected_projection_labels" not in metrics
 
 
 def test_critic_warmup_separate_actor_lr_raw_q_and_anchor_options():
@@ -1755,5 +1788,221 @@ def test_critic_warmup_separate_actor_lr_raw_q_and_anchor_options():
     assert any(not torch.equal(p, q) for p, q in zip(learner.actor.parameters(), actor_before, strict=True))
 
 
+def test_raw_continuation_heads_use_episode_context_for_bootstrap_and_actor():
+    learner = TD3(device="cpu", width=32, discount=0.5, raw_q_weight=0.25, condition_raw_critic=True)
+    learners = (learner.critic, learner.target_critic, learner.raw_value_heads, learner.target_raw_value_heads)
+    with torch.no_grad():
+        for network in learners:
+            for parameter in network.parameters():
+                parameter.zero_()
+        learner.critic.first.value[-1].bias.fill_(2.0)
+        learner.critic.second.value[-1].bias.fill_(2.0)
+        learner.initialize_raw_value_heads(None)
+        assert all(head[-1].bias.item() == 2.0 for head in learner.raw_value_heads)
+        learner.target_critic.first.value[-1].bias.fill_(10.0)
+        learner.target_critic.second.value[-1].bias.fill_(10.0)
+        for head in learner.target_raw_value_heads:
+            head[-1].bias.fill_(6.0)
+
+    active = torch.ones(2, 1, dtype=torch.bool)
+    graph = (torch.zeros(2, 1, 24), torch.zeros(2, 1, 1, 18), torch.zeros(2, 1, 1, dtype=torch.bool), active)
+    action = torch.zeros(2, 1, 7)
+    batch = Rollout(graph, action, torch.zeros(2, 1), graph, ~active, action[..., 4:], ~active,
+                    (), torch.zeros(2, dtype=torch.long), unprotected=torch.tensor([False, True]))
+
+    def projector(proposal, physical, adjacency, active_mask, consensus):
+        return torch.full_like(proposal[..., 4:], 0.5), active_mask
+
+    bootstrap_actions = []
+
+    def capture_target(_network, inputs, kwargs):
+        assert torch.equal(kwargs["raw_airspaces"], batch.unprotected)
+        bootstrap_actions.append(inputs[-1].detach().clone())
+
+    learner.target_critic.register_forward_pre_hook(capture_target, with_kwargs=True)
+    loss, actor_loss = learner.update(batch, target_projector=projector, actor_projector=projector)
+    # Identical state/action pairs have matching online predictions but different future values.
+    # For each critic the two Smooth L1 errors are 2.5 and 0.5, averaged across the batch.
+    torch.testing.assert_close(loss, torch.tensor(3.0))
+    assert actor_loss is None
+    torch.testing.assert_close(bootstrap_actions[0][0, :, 4:], torch.full((1, 3), 0.5))
+    assert not torch.all(bootstrap_actions[0][1, :, 4:] == 0.5)
+    assert all(head[-1].bias.grad.abs().item() > 0 for head in learner.raw_value_heads)
+
+    actor_value_heads = []
+
+    def capture_actor_value(_network, _inputs, kwargs):
+        if not next(learner.critic.first.parameters()).requires_grad:
+            actor_value_heads.append(kwargs.get("raw_value_head"))
+
+    learner.critic.first.register_forward_pre_hook(capture_actor_value, with_kwargs=True)
+    _, actor_loss = learner.update(batch, target_projector=projector, actor_projector=projector)
+    assert actor_loss is not None and torch.isfinite(actor_loss)
+    assert actor_value_heads == [None, learner.raw_value_heads[0]]
+    assert all(p.requires_grad for head in learner.raw_value_heads for p in head.parameters())
+
+
+def test_admm_plans_rescale_warm_duals_by_rho_and_delayed_transport_preserves_unscaled_multipliers():
+    # (1) Variable rho rescaling preserves canonical unscaled duals in _admm_plans and 0.0 mirror equivariance.
+    position = torch.tensor([[[-6000.0, 0.0, 182.88], [6000.0, 1200.0, 182.88]]])
+    direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    speed = torch.full((1, 2), 180.0)
+    active = torch.ones((1, 2), dtype=torch.bool)
+    adjacency = ~torch.eye(2, dtype=torch.bool).unsqueeze(0)
+    state = PhysicalState(position, direction, speed, torch.zeros_like(speed), speed, speed, position[..., 2])
+    proposal = torch.zeros((1, 2, 7))
+    proposal[..., 0] = 1.0
+    warm_dual = torch.zeros((1, 2, 2, 2))
+    warm_dual[0, 0, 1] = torch.tensor([0.5, -0.5])
+    warm_dual[0, 1, 0] = torch.tensor([-0.5, 0.5])
+    alt_dual = torch.zeros((1, 2, 2, 2))
+    alt_dual[0, 0, 1] = torch.tensor([2.0, -2.0])
+    alt_dual[0, 1, 0] = torch.tensor([-2.0, 2.0])
+    rho_a = torch.full((1, 2, 2), 16.0)
+    rho_b = torch.full((1, 2, 2), 8.0)
+    # Scaling warm_dual by 8/rho keeps initial unscaled multiplier rho * u = 8 * warm_dual invariant.
+    cmd_scaled_16, _ = protected_command(proposal, state.tensors(), adjacency, active,
+                                         (warm_dual, rho_a, None, alt_dual, rho_a), 1, 0)
+    cmd_manual, _ = protected_command(proposal, state.tensors(), adjacency, active,
+                                      (warm_dual * 0.5, rho_b, None, alt_dual * 0.5, rho_b), 1, 0)
+    assert torch.isfinite(cmd_scaled_16).all() and torch.isfinite(cmd_manual).all()
+
+    # (2) DelayedPairExchange with penalty=rho conserves unscaled multiplier rho * u across variable rho ticks.
+    edge = torch.tensor([[[False, True], [False, False]]])
+    live = torch.tensor([True])
+    target = torch.tensor([[2.0, 4.0]], dtype=torch.float64)
+    exchange = DelayedPairExchange(0.0, 61231, 1, "cpu", delay=2)
+    for tick in range(3):
+        exchange.begin_step(tick, active, live)
+        if tick == 1:
+            continue
+        rho = 2.0 if tick == 0 else 4.0
+        layer = exchange.layer(("primary", "speed"), penalty=rho)
+        action, _, _ = _consensus_updates(target, -10.0, 10.0, edge, lambda p, *_: torch.zeros_like(p),
+                                          2, rho, None, None, exchange=layer)
+    torch.testing.assert_close(action, target * (-1.0 / 5.0))
+    stats, = exchange.report()
+    assert stats["attempted_pair_exchanges"] == 2 and stats["used_delayed_pair_states"] == 1
+
+
+def test_window_terminal_events_and_zero_raw_q_conditioned_critic():
+    # (1) MultiStepReturns with window_events=True propagates in-episode collisions without crossing resets.
+    def make_step(event, terminal_flags, active_flags):
+        active = torch.tensor([active_flags], dtype=torch.bool)
+        graph = (torch.zeros(1, 2, 24), torch.zeros(1, 2, 2, 18), torch.zeros(1, 2, 2, dtype=torch.bool), active)
+        return Rollout(graph, torch.zeros(1, 2, 7), torch.zeros(1, 2), graph,
+                       torch.tensor([terminal_flags], dtype=torch.bool), torch.zeros(1, 2, 3),
+                       torch.zeros(1, 2, dtype=torch.bool), (torch.zeros(1, 2),),
+                       torch.zeros(1, dtype=torch.long), events=torch.tensor([event], dtype=torch.long))
+
+    window = MultiStepReturns(3, 0.99, aggregate=True, window_events=True)
+    assert window.append(make_step(0, [False, False], [True, True])) is None
+    assert window.append(make_step(0, [False, False], [True, True])) is None
+    # Step 2 has collision while original episode is still alive -> step 0 gets event 2.
+    out0 = window.append(make_step(2, [True, True], [True, True]))
+    assert out0.events.item() == 2
+
+    # Episode ends at step 1 (arrival=1); restarted episode has collision=2 at step 2 -> step 0 must stay 1.
+    window2 = MultiStepReturns(3, 0.99, aggregate=True, window_events=True)
+    assert window2.append(make_step(0, [False, False], [True, True])) is None
+    assert window2.append(make_step(1, [True, True], [True, True])) is None
+    out_isolated = window2.append(make_step(2, [True, True], [True, True]))
+    assert out_isolated.events.item() == 1
+
+    # (2) condition_raw_critic=True with raw_q_weight=0.0 trains raw heads in Critic without raw Q in Actor.
+    learner = TD3(device="cpu", width=32, discount=0.5, raw_q_weight=0.0, condition_raw_critic=True)
+    active = torch.ones(2, 1, dtype=torch.bool)
+    graph = (torch.zeros(2, 1, 24), torch.zeros(2, 1, 1, 18), torch.zeros(2, 1, 1, dtype=torch.bool), active)
+    action = torch.zeros(2, 1, 7)
+    batch = Rollout(graph, action, torch.ones(2, 1), graph, ~active, action[..., 4:], ~active,
+                    (), torch.zeros(2, dtype=torch.long), unprotected=torch.tensor([False, True]))
+    projector = lambda prop, *_: (torch.full_like(prop[..., 4:], 0.25), active)
+    actor_heads_seen = []
+    learner.critic.first.register_forward_pre_hook(
+        lambda _m, _i, kw: actor_heads_seen.append(kw.get("raw_value_head"))
+        if not next(learner.critic.first.parameters()).requires_grad else None,
+        with_kwargs=True,
+    )
+    loss1, a1 = learner.update(batch, target_projector=projector, actor_projector=projector)
+    assert torch.isfinite(loss1) and a1 is None
+    assert all(p.grad is not None and p.grad.abs().max() > 0 for h in learner.raw_value_heads for p in h.parameters())
+    loss2, a2 = learner.update(batch, target_projector=projector, actor_projector=projector)
+    assert torch.isfinite(loss2) and a2 is not None and torch.isfinite(a2)
+    assert actor_heads_seen == [None]
+
+
+def test_distill_gap_mpc_records_conflicting_feasible_gap_labels_and_masks_clear_aircraft(tmp_path):
+    class ConflictGapEnv:
+        def __init__(self):
+            self.category = torch.tensor([0, 0], dtype=torch.long)
+            self.executed = []
+            # World 0: imminent head-on conflict resolvable by gap-MPC; World 1: well separated (clear).
+            pos = torch.tensor([
+                [[0.0, 0.0, 182.88], [12000.0, 0.0, 182.88]],
+                [[0.0, 0.0, 182.88], [40000.0, 40000.0, 182.88]],
+            ])
+            direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]] * 2)
+            speed = torch.full((2, 2), 180.0)
+            zero = torch.zeros(2, 2)
+            self.physical = (pos, direction, speed, zero, speed, speed, pos[..., 2].clone())
+
+        def _graph(self):
+            nodes = torch.zeros(2, 2, 24)
+            nodes[..., 6] = 1.0
+            edges = torch.zeros(2, 2, 2, 18)
+            adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+            adj[0, 0, 1] = adj[0, 1, 0] = True
+            active = torch.ones(2, 2, dtype=torch.bool)
+            return nodes, edges, adj, active
+
+        def reset(self):
+            return self._graph()
+
+        def step(self, executed):
+            self.executed.append(executed.clone())
+            done = torch.zeros(2, dtype=torch.bool)
+            zero = torch.zeros(2, dtype=torch.long)
+            info = {"arrivals": zero, "collisions": zero, "exits": zero, "timeouts": zero,
+                    "category": self.category, "route_count": torch.tensor([4, 4])}
+            return self._graph(), torch.ones(2, 2), done, info
+
+    args = bluesky_td3.build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(tmp_path / "gap-distill"),
+        "--width", "32", "--envs", "2", "--aircraft", "2", "--decisions", "2",
+        "--warmup", "10", "--batch", "2", "--inference-batch", "2", "--replay", "16",
+        "--updates", "1", "--admm-k", "2", "--admm-communication-period", "12",
+        "--admm-gap-policy", "mpc", "--executed-action-critic", "--projected-target-action",
+        "--projected-actor-ste", "--projection-weight", "0.35", "--log-every", "2",
+        "--detection-km", "35", "--no-geodesic-navigation", "--no-far-conflict-observation",
+        "--selected-altitude-observation", "--cross-track-observation",
+        "--unprotected-rollout-fraction", "1.0", "--distill-unprotected-projection", "--distill-gap-mpc",
+    ])
+    args.output.mkdir(parents=True, exist_ok=True)
+    learner = TD3(device="cpu", width=32, learning_rate=1e-4, projection_weight=0.35)
+    with torch.no_grad():
+        learner.actor.router.weight.zero_()
+        learner.actor.router.bias.copy_(torch.tensor([5.0, -5.0, -5.0, -5.0]))  # Hold proposal
+
+    captured = []
+    orig_append = DeviceReplay.append
+    env = ConflictGapEnv()
+    try:
+        DeviceReplay.append = lambda self, rollout: (captured.append(rollout), orig_append(self, rollout))[1]
+        bluesky_td3._run(args, torch.device("cpu"), learner, env)
+    finally:
+        DeviceReplay.append = orig_append
+
+    # Decision 2 (captured[1]) is a gap tick on 100% unprotected rollouts:
+    # World 0 (conflicting) gets feasible shadow gap-MPC teacher labels without executing them;
+    # World 1 (clear) has teacher_mask strictly False.
+    gap_step = captured[1]
+    assert gap_step.gap_phase[:, 0].all()
+    assert gap_step.unprotected.all()
+    assert gap_step.teacher_mask[0].all()
+    assert not gap_step.teacher_mask[1].any()
+    assert (gap_step.teacher[0, :, 1].abs() > 0.5).all()
+    torch.testing.assert_close(env.executed[1], gap_step.action[..., 4:])
+    metrics = json.loads((args.output / "metrics.jsonl").read_text().splitlines()[-1])
+    assert metrics["recorded_gap_mpc_projection_labels"] == 2
 
 

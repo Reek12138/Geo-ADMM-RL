@@ -114,10 +114,17 @@ def _admm_plans(action, state, ground_delta, adjacency, active, consensus, itera
     initial_altitude = torch.where(action[..., 1] != 0, LAYER * action[..., 1], remaining_altitude)
     vertical_rate = torch.where(initial_altitude.abs() > 1.0, state.vertical_speed, 0.0)
     dual, rho, mobility, altitude_dual, altitude_rho = consensus or (None, 8.0, None, None, 8.0)
+    if dual is not None:
+        speed_rho = rho.to(dtype=dual.dtype, device=dual.device) if torch.is_tensor(rho) else dual.new_tensor(rho)
+        dual = dual * (8.0 / speed_rho).unsqueeze(-1)
+    if altitude_dual is not None:
+        layer_rho = (altitude_rho.to(dtype=altitude_dual.dtype, device=altitude_dual.device)
+                     if torch.is_tensor(altitude_rho) else altitude_dual.new_tensor(altitude_rho))
+        altitude_dual = altitude_dual * (8.0 / layer_rho).unsqueeze(-1)
     layer_exchange = getattr(exchange, "layer", None)
-    speed_exchange = exchange if layer_exchange is None else layer_exchange((channel, "speed"))
+    speed_exchange = exchange if layer_exchange is None else layer_exchange((channel, "speed"), penalty=rho)
     altitude_exchange = (exchange if layer_exchange is None
-                         else layer_exchange((channel, "altitude"), state.position[..., 2]))
+                         else layer_exchange((channel, "altitude"), state.position[..., 2], penalty=altitude_rho))
     first = speed_admm(state.position, state.direction, initial_speed, active, adjacency,
                        minimum_speed=(speed - ground_delta).clamp_min(0), maximum_speed=speed + ground_delta,
                        horizon=SCALE.horizon, radius=SCALE.horizontal_radius, iterations=iterations, margin=20.0,

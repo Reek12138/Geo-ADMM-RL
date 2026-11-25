@@ -2309,3 +2309,408 @@ Task 65 终审后，沿用已验收的零通信控制器，把当前控制相位
 成对 CPU 冒烟两臂各完成 12 更新，在首个更新前的采样记录一致，新分派处理了 100 个 ADMM 和 44 个 MPC 空域样本。摘要 SHA-256 `c30fcaec21a7c820bb99478657ac58c917ffb3a4564758a5cc7c746c6f3a5beb`。256 个同冻结输入（128 ADMM、128 MPC）上，新分派与对应独立控制器的指令误差为 0，报告 SHA-256 `74140df7f4c71c0f2a7db4041841076fc211fc17b2f766270ebb0fa0f4d5923c`。[CPU 成对冒烟](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-smoke.0024L9/summary.json) · [冻结指令一致性](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/replay-dispatch-parity.json)
 
 Task 66 已在原单卡开始 20k 对照，从 Task 65 同一 15k 权重与 Critic 初始化。实际配置差异只包含新输出目录和 `cadence_aware_replay=true`，学习预算、种子以及双原生开发门控一致。实际配置 SHA-256 `432537b27d82a3cf5b75459be53f9e015231e395e359f257d7eae50488bd824f`，输入清单 `e838d195eb90679d775c7b613d12b40e3a706109a8fddbd4bc587ea0611f5d6d`。首条日志 270 更新、7.2848 updates/s。[Task 66 配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/training/config.json) · [对照目录](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish)
+
+##### Step 3 Task 66 5,000 更新里程碑
+
+配置累计至 523 决策、982 轮、7.8179 updates/s、5527.55 轮/h，Torch 峰值 3224.7 MiB。训练活动区间 PPU 利用率均值 74.19%（64 个样本）。断点 SHA-256 为 `af2ca2fcb900d0caccff257ba913625cf49cf20e568514042f91aba534cbc776`，里程碑摘要 SHA-256 为 `58253ce3e820bcb0ab29157a3644ea2b30e4de4e7186ff081fb0a324f803e8d4`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/milestone-05000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 347／10／2 | 146／178／36 | 232/360 | 1 | `99ed3b0c48f83290acfb491788c0360337e460eec00df8094e43b011649801b4` |
+| 75121–75125 | 346／6／3 | 142／177／41 | 216/360 | 0 | `64855690d37eb7a72b3724accdacec9c0bb83c87c16baca8f34d122d894da85e` |
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-4.7842484, crossing6-120-native=+1.7343941, crossing6-30-native=-4.7841454, crossing6-60-native=+1.3729401，报告 SHA-256 `f09e01f321ffa749ed2396f9152a04523dfea9e976d051afa3caf62a6ee66072`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `51362a1dacee2a3976e981a4718f4984f533160556894c520e8e9a4632a5e087`。三个热启动头 L2 权重差为 consensus=0.7940016386, altitude_consensus=1.279390679, willingness=0.2333129265。双开发与诊断综合晋升为 未通过。
+
+
+Task 66 相对 Task 65 同步对照 5,000。更新 5,000，面板 61231 开／关投影到达差 +9/-61，碰撞差 -12/+42。面板 75121 开／关投影到达差 -1/-47，碰撞差 -4/+25。四案 Q 3/4→2/4。 本次成对汇总 SHA-256 `639e83f2317cde66e42d95cb2e4955f052f1296e784d3d86ba54918698bf3289`。[同步对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/paired-ablation-05000.json)
+
+##### Step 3 Task 66 10,000 更新里程碑
+
+配置累计至 1,023 决策、2,047 轮、7.7863 updates/s、5737.90 轮/h，Torch 峰值 3224.7 MiB。训练活动区间 PPU 利用率均值 73.19%（129 个样本）。断点 SHA-256 为 `88b00cc26637470d7b1a033e03a45e546a7fee5846ff45b27e0d5aa2bd1434eb`，里程碑摘要 SHA-256 为 `f655d8107a92f37ec4cf1a8595cf3fc78603fe76b15faae70696d952641063ea`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/milestone-10000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 341／16／2 | 146／184／30 | 232/360 | 0 | `07c3f226776494453ae4c5fa84ffded4b0076933f137aafd2895c62af163ffb0` |
+| 75121–75125 | 346／10／3 | 151／170／39 | 216/360 | 0 | `d40303c547549d91b7a1c34d0ae5c0017464e8d03537ceafbfb98d85f17566f6` |
+
+四案 Q 原生变更飞机 2/4、全活动飞机 3/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-1.911499, crossing6-120-native=+0.72691345, crossing6-30-native=-0.4604187, crossing6-60-native=+0.37976074，报告 SHA-256 `01a3721ffdd73b4abd3a3b6cfde1e62cfd808176964fd45cd791e8bedaa5bda4`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `6c1992308a57ca60d3106fe1e037fb6debe5bc932d7fbc675fec4cbe4a1ffb76`。三个热启动头 L2 权重差为 consensus=1.106263555, altitude_consensus=2.078867406, willingness=0.3056983046。双开发与诊断综合晋升为 未通过。
+
+
+Task 66 相对 Task 65 同步对照 10,000。更新 10,000，面板 61231 开／关投影到达差 -9/-23，碰撞差 +10/+32。面板 75121 开／关投影到达差 +0/-8，碰撞差 +0/+14。四案 Q 2/4→2/4。 本次成对汇总 SHA-256 `3f55aa7c2183ad502eb1a07228f480253b833fd8f22018697de5f91026058a68`。[同步对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/paired-ablation-10000.json)
+
+##### v2.1 指定训练配置已提交
+
+用户指定的 v2.1 已在 SOFY 原单卡提交为 **Task 67**，Task 66 已占用原编号。调度器确认 67 排队。工作区回归 **83 passed**（132.70 s）。逐一比对全部 CLI 参数，冻结 v1 15k SHA-256 `5a0982e5767b5544942035cf70fe28cf5fb6e46492657c923eaefec59555b1fe` 同时用于 Actor、Critic 初始化及全活动机锚定。未指定的训练种子沿用 Task 65 的 89731。训练关闭 MPC 回航代打。运行清单 SHA-256 `8ac2052503991b1df917931c2c90bfa8b357755d8f757c6603dc40c83f8faaef`，参数清单 SHA-256 `8928a76873cd2a4e59417bb80f00fa93a5a5e3405021a280cd1d6b0cb06b41e9`。复用现有导航缓存。
+
+本地小规模同源运行到 12 次更新。前 6 次 Critic 预热中 Actor 损失为 0，预热后记录到 Actor 损失，锚定全程为 0.15，真实执行 4 个原始空域步，24 步回放保留。冒烟摘要 SHA-256 `158d668e425afa99df33625e2f3e3adce7568d3098233fd5bc69bea059a0b96f`，仅用于代码验真。四断点训练回调将逐项验真并追加记录。正式留出由双面板开关投影、Q、镜像、热启动头与保护成绩非退化门控控制。[Task 67 配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/requested-config.json) · [CPU 冒烟](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/cpu-preflight/summary.json)
+
+##### Task 66 预测接触与原始续航补充归因
+
+Task 66 的 5k 正偏航 61235，在第 35 个空窗复现两机同时回航新增预测接触。两机原本均无直接预测冲突，单机筛查各自合格。冻结状态 SHA-256 `397cafe933ab599f3c52d090075e5611442daff11a27ad75f0888375122f11c0`。按确定性槽位顺序为双清空飞机检查邻机 ±5° 可达范围，局部预测从 0→1 变为 0→0，同种子 10／2 到 12／0。双开发候选的开投影为 348／8／3／1 与 345／6／5／4（到达／碰撞／越界／未决），预测违例均为 0。第二面板越界从 3 增至 5，候选留在隔离目录。旧权重 30 s 开发偏航热／冷复核仍为 119／0／1 与 120／0／0。范围测试记录 167,936 个离散逐对时间窗样本，观测漏判 0，原违例状态镜像误差为 0，证据 SHA-256 `44eba616a849f83b1b304a2510854a52ee89bd4d5a89acdd065f9120d5c24998`。[局部范围复核](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v2-mpc-peer-turn-guard.C87TOR)
+
+同状态、同首执行动作的 24 步原生续航分叉已核对字节级初态哈希。61235 在保护续航窗发生 2 架碰撞，改用原始续航时发生 2 架越界。头对头 75125 的窗口两臂均无终端事件。该配对保留实际 0.05 s 事件与折扣回报，摘要 SHA-256 `349c1b3d496b69cf840e901fed4745f2f761e8fd6d87dc7a681792d5f7797db0`。[续航配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v2-matched-continuation-returns.lXpoby/paired-return-summary.json)
+
+##### 原生开发集热启动有效性探针
+
+用 Task 66 的 10k 权重，在原生 0.05 s 上以同一 Actor 权重和同种子原生流量配对冷热启动，检验 K=1／2、正常通信与 50% 丢包加两步延迟。预算固定为 6 s 控制决策一次通信，在相同的 61235 六航路和 75125 近对头场景执行，使用现有导航缓存。清洁通信下两个种子、两个迭代预算的到达和碰撞均与冷启动持平。两步延迟下，六航路由冷启动 **6 到达／6 碰撞**改善为热启动 **8／4**，近对头由 **10／2** 改善为 **12／0**，K=1 和 K=2 均出现该结果。延迟臂 13,244 次尝试均匹配逐活跃边发送计数，重复为 0，观测丢包率介于 49.07% 与 49.69%。该结果支持延迟条件下的局部收益，清洁通信严格优胜和完整场景门槛仍待验收。逐臂报告和配对 SHA-256 为 `e9fa49b6a5472a28922d86e93fa963bd06b81b18c80ebbbaae7a60e970be661c`。[冷热启动配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v2-warm-start-native-dev-probe.5tXYpi/paired-warm-start.json)
+
+##### Step 3 Task 66 15,000 更新里程碑
+
+配置累计至 1,523 决策、3,274 轮、7.7508 updates/s、6090.30 轮/h，Torch 峰值 3224.7 MiB。训练活动区间 PPU 利用率均值 73.68%（194 个样本）。断点 SHA-256 为 `de3ab731cad6ab5b98ed277618a52c83d4160ebdbd910a83b2794823d3014023`，里程碑摘要 SHA-256 为 `d7249f9e2b6f2cf3b8d89f54122f16ab6e15eb03cc0a7296579560fa2ce8b5eb`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/milestone-15000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 354／2／3 | 236／90／34 | 232/360 | 0 | `f65315a03afde9b7f1d308855ce0b8170f16c130f5570b68c32c140c80f29f84` |
+| 75121–75125 | 342／14／3 | 195／129／36 | 216/360 | 0 | `68a28b465a788a742583f9b560ad3ba08a2d89e6396888798f14ff945ebfe95f` |
+
+四案 Q 原生变更飞机 2/4、全活动飞机 3/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=+22.943741, crossing6-120-native=+0.33279419, crossing6-30-native=-3.7824364, crossing6-60-native=-0.88912201，报告 SHA-256 `1e80533d0947fb8a8096a60fe3df1ea137d688bd4d134319fe0ae1259e3de2b2`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `ac32d2f7c4647b450f5dedc9d59876e105c93941c5518e8bee6e5fedb411a587`。三个热启动头 L2 权重差为 consensus=1.224521509, altitude_consensus=2.323550928, willingness=0.3456998502。双开发与诊断综合晋升为 未通过。
+
+
+Task 66 相对 Task 65 同步对照 15,000。更新 15,000，面板 61231 开／关投影到达差 -2/+36，碰撞差 +0/-36。面板 75121 开／关投影到达差 +2/-22，碰撞差 +0/+32。四案 Q 3/4→2/4。 本次成对汇总 SHA-256 `314232ee85f8233102816972f4f4eab75eb7544e03e7eccd70070482dd4aef0a`。[同步对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/paired-ablation-15000.json)
+
+##### Task 67 逐断点与留出门控演练
+
+直接执行已排队 `stage1.py` 的控制流程。用归档 v2 双面板数据及单点否决样例替代模拟器返回，在关投影未达标、开投影退化、预测接触违例、四案 Q 不足、镜像非零及热启动头不动时，四个断点都触发进度回调，正式留出调用为 0。全部门槛的模拟输入通过时，正式分支仅在四个断点处理后触发一次。本演练不读取正式种子数据，也未启动原生模拟。排队入口 SHA-256 `f105e3b32acc05c867b585436178eb479e1731b24b53aa23e085e4674cbc3e03`，演练证据 SHA-256 `0ad8abcc0353bc91cb82dd60f88f574f35b0c6450324bf8c0433be4099b2eafa`。[控制流程验真](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/v21-gate-rehearsal.mxeyr8/rehearsal.json)
+
+##### Step 3 Task 66 20,000 更新里程碑
+
+配置累计至 2,023 决策、4,466 轮、7.6848 updates/s、6177.65 轮/h，Torch 峰值 3224.7 MiB。训练活动区间 PPU 利用率均值 72.45%（260 个样本）。断点 SHA-256 为 `9c454e2848fa30bcf1c41d3c456c13aa47343adbb8e496b1aeaf93e6b14c9c2f`，里程碑摘要 SHA-256 为 `4d724962b1c1a785231785dbdf0d831f262685121ba6d27fd160cd31d35f0ec7`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/milestone-20000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 351／8／1 | 227／122／11 | 232/360 | 0 | `3842bcd77c36510d14883d0281c3a8b746ef4901f84832514d9be656ffe9e518` |
+| 75121–75125 | 346／12／2 | 197／142／21 | 216/360 | 0 | `9fea65ae8fe07559e55eaa8680681d7eb3e20c42eaaaa48d979be3d74abd2cd6` |
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=+3.4216499, crossing6-120-native=-0.046577454, crossing6-30-native=-3.5377731, crossing6-60-native=+0.17745972，报告 SHA-256 `fc8cb6c5e34a362ca01f044551dc3bea1d02d2b66443eca0e904fc44e03ce334`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `d26c4aef74dd3f8625a05db697da1bce0dba425a41dfcb05d122d8383732ffdb`。三个热启动头 L2 权重差为 consensus=1.27613137, altitude_consensus=2.365511319, willingness=0.3594123678。双开发与诊断综合晋升为 未通过。
+
+
+Task 66 相对 Task 65 同步对照 20,000。更新 20,000，面板 61231 开／关投影到达差 +8/+11，碰撞差 -6/+16。面板 75121 开／关投影到达差 +2/-14，碰撞差 -2/+38。四案 Q 3/4→2/4。 本次成对汇总 SHA-256 `558b54789f0600b49461f25f37e1c8935f79a1bf26a73eaac28a8b7f1394da08`。[同步对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/paired-ablation-20000.json)
+
+##### Task 66 对照完成与 Task 67 单卡交接
+
+Task 66 按预算完成 20,000 更新、4,466 轮，退出码 0。最终原生开投影两面板为 **351／8／1**、**346／12／2**（到达／碰撞／越界），关投影到达为 **227/360**、**197/360**。四个断点四案 Q 均 2/4、镜像误差均为 0，开发门控未晋升。最终摘要 SHA-256 `c91a88e61b8e117826c13976858e4c20f9fbc2043591061eab6636211b5c9d05`，20k 权重 SHA-256 `9c454e2848fa30bcf1c41d3c456c13aa47343adbb8e496b1aeaf93e6b14c9c2f`。[Task 66 终审](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/stage1-summary.json)
+
+SOFY Task 67 已接手同一张 PPU。实际配置与提交参数吻合，经纬导航及远端冲突观测从初始化权重解析为 False，SHA-256 `e2b4fca2a9e08e362835e809ed1f8f387991f5d138a934310cc6ded17952ba7b`。现有预热期记录 Actor 损失为 0，锚定权重 0.15。最新观测为 1770 更新，约 10.47 updates/s，已采样 4188 个原始空域步，回报窗口 24 决策。[Task 67 实际配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/training/config.json)
+
+Task 67 的 5k 另在实际 35 km 观测下复核同一四案。冻结权重为 3/4，Task 66 同断点为 2/4，Task 67 为 2/4。六航路 30 s 案由 Task 66 的 −0.2928 变为 Task 67 的 +0.2971，六航路 60 s 案由 +0.7054 变为 −0.6157。晋升沿用历史同口径四案，Task 67 为 1/4；35 km 补充诊断 SHA-256 `84895f629be1e6763b87daabf8b45c948f92a538a3069fa2dd4205906edd149a`。[35 km 补充对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/q-profile-range-05000.json)
+
+##### Step 3 Task 67 (v2.1) 5,000 更新里程碑
+
+配置累计至 523 决策、1,024 轮、8.0439 updates/s、5930.58 轮/h，Torch 峰值 4009.5 MiB。训练活动区间 PPU 利用率均值 75.58%（62 个样本）。断点 SHA-256 为 `ad556bd17ab3aad8e1e6db0b152278e0b3fa9b1895f831aa983aaa5432c5f772`，里程碑摘要 SHA-256 为 `a5150f75f0993e7e197fd0bcdfb8ffa968f209f5b5211653f056c3d664ad7ca5`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/milestone-05000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 348／12／0 | 188／172／0 | 232/360 | 0 | `fc80a6164fc741362cc96b7b2957708d6770af3fd3880ce9ec416a6c0411dc20` |
+| 75121–75125 | 340／20／0 | 198／162／0 | 216/360 | 0 | `db01fc0a3741d88c08813ff7642204787a18064986b791d0f4048d15a4d2e5de` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 348／12／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 340／20／0，未决 0。
+
+四案 Q 原生变更飞机 1/4、全活动飞机 1/4，Plan B 匹配观测 1/4。Q 差为 crossing4-120-native=-0.18278122, crossing6-120-native=+0.81983185, crossing6-30-native=-2.1239166, crossing6-60-native=-0.10956573，报告 SHA-256 `2896e96328eaf5a121898959c1e6cde3d61bd4ec21201c4c2998181072b53dd1`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `6bc277ab714c7fe16b61cd0045cd8772d8e3ee5de9a74296cdb2dcd1a08a4c92`。三个热启动头 L2 权重差为 consensus=0.3840924354, altitude_consensus=0.2093757896, willingness=0.08363007656。双开发与诊断综合晋升为 未通过。
+
+
+5k 首里程碑自动追加成功，断点和两面板、四案、镜像 SHA-256 已独立复核。Task 67 开／关投影双面板均为 0 越界、0 预测接触计数违例。关投影到达相对 Task 66 同断点分别 +42、+56 架，相对 Task 65 分别 −19、+9 架。碰撞仍为原始策略两个面板的主要损失。累计逐步原始探索实测 4.0366%。本轮继续按同一配方运行。[Task 67 首断点全量结果](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/milestone-05000/summary.json)
+
+##### Task 67 开发偏航分段替换
+
+按 5k 相对零更新迁移回退选取正偏航 61235 和负偏航 75121。使用原生 0.05 s、关投影、同一 35 km 观测，在第 40 控制决策（240 s）切换固定 Actor。相同早段 Actor 的逐步模式和回航计数完全一致。两轨迹的零更新全程均为 12 到达／0 碰撞，早段零更新接后段 5k 均为 6／6，早段 5k 接后段零更新均为 2／10，全程 5k 分别为 2／10 和 4／8。各臂均无越界。5k 在前 40 决策的航向模式次数分别从 15、25 增至 65、65，对应调速次数从 465、309 降至 415、269。5k 早段已改变冲突时序，后段策略也独立影响碰撞；5k 全程两条轨迹均有 12 架达成航向对准，最终分别到达 2 和 4 架。摘要 SHA-256 `456399eb1cba1773b70d70c548e9abb5c462711a9cb66c7f7d6cb6d5e2cba993`。[两组四臂配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-raw-yaw-phase-paired.2KZG2r/paired-phase.json)
+
+##### Task 67 的 10k 原生冷热启动探针
+
+沿用 Task 66 的两个原生开发样本、相同操作选项和 K=1／2。六航路 61235 在清洁通信 K=1 时热启动 10 到达／2 碰撞，冷启动 8／4，K=2 两臂均 10／2。50% 丢包加两步延迟下，K=1 和 K=2 的热启动均为 8／4、冷启动均为 10／2。近对头 75125 的两种通信、两种迭代预算均为 12／0 持平。延迟臂 14,886 次发送匹配活跃边计数，重复为 0，实测丢包率 48.1976%–50.5064%。与 Task 66 同断点相比，延迟优势在此对照中未保留。配对摘要 SHA-256 `5ad3492393a73f7a57c4c59c0e4804c92f712fbc63ca8ef238f2dae32e76bcf0`。[Task 67 开发冷热启动配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-warm-start-10k-dev-probe.7V1QAe/paired-warm-start.json)
+
+##### Step 3 Task 67 (v2.1) 10,000 更新里程碑
+
+配置累计至 1,023 决策、2,146 轮、7.6050 updates/s、5875.30 轮/h，Torch 峰值 4009.5 MiB。训练活动区间 PPU 利用率均值 74.20%（131 个样本）。断点 SHA-256 为 `d69b2c18356e33e90b68a41a85a5d23788723f6a4eac996dbcc1312937ea5505`，里程碑摘要 SHA-256 为 `8af815b85aacfa6a9619601511064cb3fedfc5b803a590c821ad8733ef677989`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/milestone-10000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 354／6／0 | 216／144／0 | 232/360 | 0 | `f930b5c8870bb5489722f838bb31d586dcd683e3009ea77541134791a0e89e12` |
+| 75121–75125 | 340／20／0 | 204／156／0 | 216/360 | 0 | `607cff7e521aa6f2ca21bbdf92eaaebbe70d521f3ce21e9bb8c8abec59411f4b` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 354／6／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 340／20／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-0.18851852, crossing6-120-native=+0.79792023, crossing6-30-native=-1.9919815, crossing6-60-native=+0.55535889，报告 SHA-256 `842aceb6e1551d5cd05c0be353bfd5f68ead1a03ed15ff65fae0bb8d18b5c100`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `91999bde38d1562cc7f835eee0588d15f55bfe9c06e93a1e987c476306730c17`。三个热启动头 L2 权重差为 consensus=0.6393496866, altitude_consensus=0.4576611776, willingness=0.1241674677。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 67 关投影开发面板与零更新迁移权重配对
+
+原生 0.05 s、每 6 s 控制、35 km 等变 Actor，同两组 5 种子共 60 个场景与种子组合。两臂均为 K=0，实测零 ADMM 干预和零空窗 MPC 重规划。5k 相对零更新迁移权重到达少 77、53 架，6 场景配对分别有 2／4／24、3／11／16 个组合改善／持平／回退。10k 差距缩至 49、47 架，对应组合为 6／9／15、7／5／18。负偏航在两面板仍少 25、27 架，正偏航少 8、18 架，两种偏航合计占净损失 78／96。六航路分别少 8 架和多 2 架，近对头少 16、4 架。10k 两面板比零更新增加 50、48 架碰撞，各减少 1 架越界。
+
+训练代码逐空域独立抽取 4% 单步原始动作，重写该步执行动作和即时奖励，随后恢复既定投影采样规则。多步回报和目标动作因此仍以混合保护策略为主，原始 Q 分支的动作输入与全程关投影闭环存在续控策略差异。上述开发数据定位回退场景，尚需独立试验才能归因到续控策略。配对摘要 SHA-256 `28d280ca56edd213335dc8c98f6fcee68d6112b803f13670540c8d3c6275bc68`。[开发配对明细](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-raw-development-paired.sap1Jb/paired-raw-development.json)
+
+##### Task 67 10k 偏航场景前 240 s 路由和动作幅度析因
+
+原生 0.05 s 关投影，沿用正偏航 61235、负偏航 75121。仅在前 40 个控制决策分别替换零更新或 10k 的动作类别与调速、分层、航向幅度，后程统一 10k。前段以「路由／幅度」计，四臂的到达／碰撞如下，全为 0 越界且 12 架最终曾达航向对准条件。
+
+| 前段路由／幅度 | 正偏航 61235 | 负偏航 75121 |
+| --- | ---: | ---: |
+| 10k／10k | 2／10 | 4／8 |
+| 零更新／10k | 8／4 | 6／6 |
+| 10k／零更新 | 2／10 | 6／6 |
+| 零更新／零更新 | 4／8 | 6／6 |
+
+保持 10k 动作幅度，恢复零更新路由使两例分别净增 6、2 架到达。正偏航前段航向类别从 51 次降至 15 次，负偏航从 50 次降至 27 次。仅恢复幅度的效果随场景变化，且与路由存在交互。此处只检查两组开发样本，未作断点晋升。首版探针因多进程入口未加主模块保护退出，隔离重试的纯 10k 两臂逐项等于已归档面板。配对摘要 SHA-256 `2d8cb25cdc001061c9e04cedf134edab6668bb5d3d7ab5f1522362cdf6024446`。[析因配对明细](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-yaw-routing-control-10k.FBtqkw/guarded/paired-routing-control.json)
+
+##### Task 67 原生四案独立 Critic 排序
+
+沿用固定状态和已验证首执行动作，将第一 Critic、第二 Critic、逐机两者取最小后的排序分开。零更新为 2／4、2／4、3／4，5k 为 2／4、1／4、1／4，10k 为 2／4、2／4、2／4，15k 为 2／4、3／4、2／4。第一 Critic 是 Actor 更新实际使用的分支，至 15k 的通过数仍为 2／4。六航路提前 30 s 干预在各断点两个分支均为负，15k 第一、第二分支差值分别为 −2.9750、−1.2953。取最小的结果与在跑任务归档逐案复核一致，仍作为原门控。补充诊断 SHA-256 `c1796b2b80ba3d3085403d573e84ef1f19acd63c4d8cc47d5ef35afcd284bdd4`。[Critic 分支差值](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-twin-critic-four-cases.zuXFef/four-case-twin-heads.json)
+
+##### Step 3 Task 67 (v2.1) 15,000 更新里程碑
+
+配置累计至 1,523 决策、3,425 轮、7.4841 updates/s、6151.92 轮/h，Torch 峰值 4009.5 MiB。训练活动区间 PPU 利用率均值 75.44%（200 个样本）。断点 SHA-256 为 `e1f22835f19f04c071217f953303e393c58e3c195d05030125315b6ef4758d48`，里程碑摘要 SHA-256 为 `3bf035f6cdd73d05b1f50a8de70303d1e0d48ed31b52728a16867b932533fb18`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/milestone-15000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 354／6／0 | 208／152／0 | 232/360 | 0 | `ece0982a9659a02660557582d30068110083ab688079d3cdb27729abfef50c2c` |
+| 75121–75125 | 321／38／1 | 210／150／0 | 216/360 | 0 | `daa0f745c336470821de6e568e10e5fb624bbb659125487f914824948f63376a` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 354／6／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 321／38／1，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=+0.40835571, crossing6-120-native=+0.64537811, crossing6-30-native=-2.8865128, crossing6-60-native=-0.25491333，报告 SHA-256 `bfe48d930bd268ab414394650c194ca5ce72d0ad8780df2113ffd3c0a7a3ee20`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `e5dddaeb7b552cd5e0cc8bcf9acc463ca841354da56f7653dd243e067aecef4f`。三个热启动头 L2 权重差为 consensus=0.7414402994, altitude_consensus=0.5762783128, willingness=0.1451981644。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 67 15k 第二面板两例回退的冷热启动对照
+
+选取 75125 六航路及近对头两例，均在 10k 开投影取得 12 到达／0 碰撞，15k 回退至 8／4。使用同一 15k Actor、原生 0.05 s、35 km、清洁通信、12 s MPC 和 K=2（密集额外 2 轮）复跑。15k 学习热启动两例均复现 8／4，切换固定惩罚、均匀机动权与零初始共识后两例均恢复 12／0。六航路空窗预测接触从热启动 Hold 33／计划 22 改为冷启动 Hold 19／计划 7，近对头从 16／9 改为 2／0。两例回退可由冷热启动切换消除，各头非零 L2 变化尚未形成稳定收益。该试验仅覆盖选中的两条清洁通信开发轨迹，未改部署与晋升条件。摘要 SHA-256 `afad8473ffed04618ac56fe4ebf880b26d61b8be45aaa4924e2e02aa570f486d`。[冷热启动配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-15k-native-cold-regression.uKRpvY/paired-cold-15k.json)
+
+##### Step 3 Task 67 (v2.1) 20,000 更新里程碑
+
+配置累计至 2,023 决策、4,593 轮、7.4358 updates/s、6147.46 轮/h，Torch 峰值 4009.5 MiB。训练活动区间 PPU 利用率均值 76.54%（268 个样本）。断点 SHA-256 为 `328a56a73fcee86ef1d9ce54766c59cd1095943190709b20104b95febfc2f196`，里程碑摘要 SHA-256 为 `6210a62c9fe33e6be41b9e1935066586d13235722fea3fc377e9fa027cc668ea`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/milestone-20000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 342／18／0 | 232／128／0 | 232/360 | 0 | `5ea6e4fb78e81af95728bf836b749b0b7bd15a86b08857c26ce8b1ac30928c7c` |
+| 75121–75125 | 348／12／0 | 218／142／0 | 216/360 | 0 | `ed50fefaba1d3fda664fa9e7b519802fee87c9bf194097b622dab05d1178828e` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 342／18／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 348／12／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-0.62303543, crossing6-120-native=+0.71829987, crossing6-30-native=-2.603447, crossing6-60-native=+1.1898651，报告 SHA-256 `0d827df74c6e9fb3fe733c2139caebfb1e2aa9b9a4a1c565f870dd535feb8fd2`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `09c5d6ad721c64d821ff81bfb6eb107b312c9a4a026d40fccfb0a5146817935f`。三个热启动头 L2 权重差为 consensus=0.7788052838, altitude_consensus=0.6191403702, willingness=0.1529694825。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 67 v2.1 20k 实验结案
+
+回归为 83 passed，单卡 SOFY Task 67 退出码 0，按指定配方完成 20,000 更新、4,593 轮、2,023 决策，训练段 7.435786 updates/s、6147.46 轮/h，Torch 峰值 4009.46 MiB。实测单步原始探索 41,239 空域步（3.9815%）。初始化 Actor／Critic 及锚同用冻结断点 SHA-256 `5a0982e5767b5544942035cf70fe28cf5fb6e46492657c923eaefec59555b1fe`。四阶段 480 个原生评测缓存路径复用同一个物理缓存 inode。
+
+| 更新 | 61231 开／关到达 | 75121 开／关到达 | 四案 Q | 镜像最大误差 |
+| ---: | ---: | ---: | ---: | ---: |
+| 5,000 | 348／188 | 340／198 | 1/4 | 0 |
+| 10,000 | 354／216 | 340／204 | 2/4 | 0 |
+| 15,000 | 354／208 | 321／210 | 2/4 | 0 |
+| 20,000 | 342／232 | 348／218 | 2/4 | 0 |
+
+双面板每臂各 360 架，原生步长 0.05 s。各断点均未同时满足保护表现、每面板原始到达至少 281/360、四案 Q 4/4 等门槛。四个断点三头 L2 差均非零，冷热启动开发探针仍有回退。20k 补充拆分的第一／第二 Critic 均为 2/4，六航路提前 30 s 两分支仍给出负差。试验无晋升断点，正式留出 12001–12005 继续封存。整体摘要 SHA-256 `dfc254657b06864a3168a6e012b4ffa314f0614ae08cbff1b5ed52c8cfde7787`，20k 逐 Critic 明细 SHA-256 `4ca8d34d940eeebd032402f2d2a66bacef5db29bfea550d7bf1415756eeac20e`。[Stage 1 终审](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.1-anchor-raw-q-20k.oQqDe8/stage1-summary.json) · [逐 Critic 四案](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-twin-critic-four-cases.zuXFef/through-20000/four-case-twin-heads.json)
+
+##### Task 68 v2.2 续控条件 Critic 与 20k 冷热双面板对照
+
+冻结 Task 67 的 20k Actor，比较清洁通信、K=2、密集额外 2 轮、12 s MPC 的原生 0.05 s CPU 冷热启动。两面板各为 6 场景 × 5 种子、每臂 360 架。CPU 热启动逐场景与既有 PPU 热启动 60 个组合全部一致，所有臂均为零越界及零 MPC 预测接触违例。
+
+| 面板 | 热启动到达／碰撞 | 冷启动到达／碰撞 | 热／冷单机动作成本 |
+| --- | ---: | ---: | ---: |
+| 61231–61235 | 342／18 | 354／6 | 24.4210／40.1769 |
+| 75121–75125 | 348／12 | 348／12 | 26.3789／40.3324 |
+
+冷启动在第一面板增加 10 架六航路到达及 2 架近对头到达，第二面板在近对头净增 2 架、正偏航净减 2 架。逐配对冷启动改善／持平／回退为 5／23／2 与 5／20／5。严格迭代预算和延迟收益仍待验证。摘要 SHA-256 `1199c6e245359d770810a015bdfab2213dcedaa702e405495c4980c48cd14346`。[20k 冷热开发配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-20k-dual-development-warm-cold.NOMKqZ/paired-dual-development.json)
+
+实现 `--condition-raw-critic`，延用同一图编码器，按全回合原始／保护标签路由两套价值头。24 步回报与目标动作沿用相同条件。Actor 的原始 Q 使用原始价值头和对应状态，投影 STE 使用保护价值头和保护状态。两组 Q 的在线、目标及优化器状态均实测可落盘和恢复。编辑前 83 项回归通过，编辑后及最终 CPFS 快照各 84 项通过。快照首轮回归缺两项测试的上游参考路径，显式指定既有 GEO_CDR_REFERENCE 后全部通过。8 空域 CPU 烟测从冻结 v1 15k 权重初始化，8 次更新写盘，恢复后累计 16 次，两个续控分组均采样且价值头参数均为有限值。[快照回归](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/preflight-with-reference.log) · [烟测](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/conditioned-raw-critic-cpu-smoke.K2Vvio/resumed/metrics.jsonl)
+
+在同一 SOFY 单卡作业提交 Task 68，512 空域、20,000 更新，冻结 v1 15k 作为 Actor／Critic 入场和锚。将 4% 单步探索换成 10% 全回合原始探索并启用条件价值头，试验覆盖两项配套变动。每 5k 按原生 0.05 s 完整双开发面板、四案 Q、256 状态镜像、三头 L2 复核。正式留出保持封存，达到双面板条件后再核验学习热启动收益。输入清单 SHA-256 `38699d92153d88b9cd42523ac78986d98ed08f1b0a75c9172863b7ae7e8f999c`，配置 SHA-256 `1f9883af1120e2b095defb7cd83282badeaac88e90adc72c67481114031798ac`。[提交记录](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/submit.log) · [参数差异](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/v21-config-delta.json)
+
+Task 68 实际配置与提交快照一致，两项未显式启用的观测从冻结权重解析为 False，实际配置 SHA-256 `d1b6fcc20dcf03e975cf0cf96dd7f5841769735d53b9ef99f77f93ef9076bba6`。已过 1,500 次 Critic 预热，在 1,770 更新完成 220 轮，Actor／Critic 损失均有限，早段吞吐 10.5478 updates/s。两组已从回放采样保护 98,982 条、原始 14,298 条，其中碰撞标签分别为 886 和 2,370。样本含有终局分层采样。正式留出继续封存。[训练日志](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/training/metrics.jsonl)
+
+##### Task 67 六航路三组热启动输出析因
+
+固定 v2.1 的 20k Actor 与六航路 61231–61235，同一原生 0.05 s、清洁通信、12 s MPC、K=2（密集额外 2 轮）。三位开关顺序为调速对偶与惩罚、分层对偶与惩罚、机动意愿。关闭时取对应冷启动值。每臂 60 架，零越界、零预测接触违例。
+
+| 开关 | 到达／碰撞 | 单机动作成本 |
+| --- | ---: | ---: |
+| 000 | 58／2 | 33.8314 |
+| 001 | 56／4 | 33.4770 |
+| 010 | 56／4 | 32.4493 |
+| 011 | 54／6 | 32.2280 |
+| 100 | 54／6 | 20.8248 |
+| 101 | 54／6 | 18.7424 |
+| 110 | 52／8 | 22.6368 |
+| 111 | 48／12 | 22.1692 |
+
+固定其余项后，调速组的四个到达差为 −4、−2、−4、−6 架，分层组平均 −3，机动意愿平均 −2。调速组也是动作成本下降的主要来源。在这一组开发样本上，动作成本下降伴随保护到达退化，三个头的权重变化不足以支持严格收益判定。本次仅覆盖清洁通信的这五个六航路开发种子。摘要 SHA-256 `274d43adb4de4c3c66cd3641a72ecbf5b71765a4da9ab5272b6ec253362ca471`。[析因配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-warm-head-factorial-crossing6.acOP18/factorial-summary.json)
+
+##### Task 68 5k 条件 Q 的原生 144 秒续控对照
+
+在原生 0.05 s 开发轨迹中，先共享保护前缀，逐字节核验第 64 控制步图、物理状态和编码后执行动作相同。随后分别接保护或原始续控，覆盖含共享首步在内的 24 步，按逐机终止截断。保护臂关闭训练中未启用的 MPC 代打航向。预测用同一状态动作上的双 Critic 逐机最小值，报告各活跃机之和。差值均为原始减保护。
+
+| 开发轨迹 | 条件 Q 差 | 原生折扣奖励差 | 加训练形状项后短窗差 | 保护／原始碰撞 |
+| --- | ---: | ---: | ---: | ---: |
+| head_on-75125 | -49.2237 | -9.4557 | -8.1519 | 0／0 |
+| yaw_plus15-61235 | -946.3482 | -82.4112 | -84.0299 | 0／2 |
+| crossing6-61233 | -1023.5549 | -185.2330 | -201.8930 | 0／4 |
+
+三例均观察到保护续控短窗回报更高，条件 Q 同方向区分两种续控。两个事故样本在关投影臂合计多 6 架碰撞。Q 包含窗口后续值，短窗实测不包含后续自举，且使用原生基础奖励。该探针覆盖三条开发轨迹，四案正式准入仍沿用固定动作排序。5k 断点 SHA-256 `de5124a41c65352cd2550b29008b407d345f6b25d36fd1360e0d3ea4c7b39a59`，摘要 SHA-256 `282931bea8bf7c0d80424425d685b4e483e07caa9644abe2d8428ac6471c1ee3`。[续控折扣回报与逐机 Q](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-5k-native-conditional-return.xdz1BG/conditional-return-summary.json)
+
+##### Task 67 调速初始对偶与惩罚参数交互
+
+沿用六航路 61231–61235，分层与机动意愿固定为冷启动。冷调速 58 到达／2 碰撞，单机成本 33.8314。仅学习调速对偶为 58／2、20.7109，仅学习调速惩罚为 58／2、33.4675，同时启用为 54／6、20.8248。仅启用对偶时，61233 少到达 2 架、61234 多到达 2 架。调速成本收益主要来自学习对偶，这一组的净碰撞退化出现在调速对偶与惩罚共同启用时。所有臂零越界，MPC 预测接触均通过检查。SHA-256 `e68844146aae182a778d9953ae98a35d90f79836c8443120a3b4f928d54443d7`。[调速四臂对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-speed-dual-rho-development.nl8LEH/speed-dual-penalty-summary.json)
+
+##### Step 3 Task 68 (v2.2) 5,000 更新里程碑
+
+配置累计至 523 决策、1,024 轮、8.1628 updates/s、6018.30 轮/h，Torch 峰值 4011.3 MiB。训练活动区间 PPU 利用率均值 79.02%（61 个样本）。断点 SHA-256 为 `de5124a41c65352cd2550b29008b407d345f6b25d36fd1360e0d3ea4c7b39a59`，里程碑摘要 SHA-256 为 `f7605d4cb3bd2b798e8f4ca87bd2ccb552c9a88994b78e24dbdeb8e61ec53133`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-05000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 352／8／0 | 144／216／0 | 232/360 | 0 | `2bdc2216636577ff232add00cfc33a99dd440938e2744dc8e7c4bf2924e34716` |
+| 75121–75125 | 332／28／0 | 164／196／0 | 216/360 | 0 | `e5656b3b270d965a6667ba08ed7226804a351ea6205eda728541869dd0cc1b83` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 352／8／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 332／28／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 1/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-1.0549164, crossing6-120-native=+0.27233124, crossing6-30-native=-1.8615646, crossing6-60-native=+0.10150146，报告 SHA-256 `965e3d51dd33d025e1863f58bbff6ccedad4c9122e4c7aba62ebfafee6428397`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `7b8d911f28b2e7a32029ad7743d813af749f962ea93b8c7959cf9425dd19f91e`。三个热启动头 L2 权重差为 consensus=0.3459695264, altitude_consensus=0.2573244766, willingness=0.07109567652。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 68 5k 近对头关投影的路由与幅度分离
+
+原生 0.05 s、近对头 61231–61235、全程关投影。交换 v2.1 与 v2.2 同步数 5k Actor 的模式路由及三种控制幅度。两纯模型逐种子与任务原报告一致，所有臂 60 架，零越界。前 240 s 的 2,400 次逐机决策全部选择调速，幅度按约 ±4.5 kt 归一化。
+
+| 路由–幅度 | 到达／碰撞 | 前 240 s 平均带符号调速幅度 |
+| --- | ---: | ---: |
+| v21-v21 | 44／16 | +0.235365 |
+| v21-v22 | 32／28 | +0.995388 |
+| v22-v21 | 12／48 | +0.235365 |
+| v22-v22 | 10／50 | +0.995388 |
+
+将 v2.1 路由换成 v2.2 路由时，两组固定幅度的到达分别减少 32 架、22 架。采用 v2.2 幅度时，前段调速接近持续最大加速。固定 v2.1 路由时这一幅度替换使到达减少 12 架，固定 v2.2 路由时减少 2 架。该分离试验仅覆盖一个开发面板的近对头场景。摘要 SHA-256 `7d0c932e948df8d38155c123f30b554d99c42c319ac0450617f3a9738a3dd713`。[近对头四臂逐种子对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-5k-head-on-routing-control.TWI8NT/paired-head-on-summary.json)
+
+##### Task 68 首断点与 Task 67 同步数配对复核
+
+v2.2 的 5k 相对 v2.1 的 5k，两个原生面板开投影到达差为 +4、−8，关投影为 −44、−34。关投影近对头分别少到达 34、32 架。所有臂零越界、零 MPC 预测接触违例。保护 Critic 四案从 1／4 到 2／4，四航路 120 s 和六航路 30 s 仍为负差。256 状态镜像误差为 0。CPU 独立复算三个热启动头 L2，与归档值吻合。两套 Critic 在线头相对同一初始化的 L2 差分别为原始 1.8733065／1.7494397、保护 1.7492394／1.5086853，原始与保护头之间 3.1099037／2.7205288。所有摘要与原生产物重新校验，5k 摘要 SHA-256 `f7605d4cb3bd2b798e8f4ca87bd2ccb552c9a88994b78e24dbdeb8e61ec53133`。准入未通过，正式留出继续封存。[Task 68 首断点](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-05000/summary.json)
+
+##### Task 67 变惩罚时初始调速对偶重缩放
+
+固定 v2.1 20k Actor、清洁通信、六航路 61231–61235、原生 0.05 s、12 s MPC、K=2（密集额外 2 轮）。调速对偶输入按 `u'=8u/ρ` 换算，令实际初始乘子 `ρu'` 等于固定惩罚 8 时的 `8u`。学习惩罚和各学习头本身保留。每臂 60 架，零越界、零 MPC 预测接触违例。
+
+| 控制配置 | 到达／碰撞 | 单机动作成本 |
+| --- | ---: | ---: |
+| 完整冷启动 | 58／2 | 33.8314 |
+| 原始学习调速组 | 54／6 | 20.8248 |
+| 原始全学习头 | 48／12 | 22.1692 |
+| 独立学习调速组，调速重缩放 | 58／2 | 25.0801 |
+| 全学习头，调速重缩放 | 58／2 | 25.2214 |
+| 全学习头，调速与分层重缩放 | 58／2 | 25.5897 |
+
+三个学习头保留时，单独重缩放调速即可在此面板由 48／12 到 58／2，26% 左右的冷到热成本差被收回，仍比冷启动成本低约 25%。冷启动与重缩放的净到达相同，种子 61234、61235 分别净变 +2、−2。该变体进入完整双开发面板检查，目标保持对冷启动的严格安全收益。探针 SHA-256 `5fb5803f0c4dd7b7cd84cfd5453994524b522737927cfd98051938b28d7a292d`。[重缩放对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-speed-scaled-dual-development.9yV97N/scaled-dual-summary.json)
+
+##### Task 67 延迟 ADMM 变惩罚时的未缩放乘子传输
+
+延迟发送旧的缩放对偶 `u`、接收后乘当地当前惩罚 `ρ` 会改变持久化的未缩放乘子。在两机延迟 2 步的算例中，把惩罚 2 改为 4，旧编码得到动作 `[-1.2, -2.4]`，发送端保存 `ρu` 并按接收端当前 `ρ` 换算后得到预期 `[-0.4, -0.8]`，两臂各 2 次逻辑尝试、1 次成熟状态使用。
+
+固定 v2.1 20k Actor，原生 0.05 s、K=2（密集额外 2 轮）、12 s MPC、50% 丢包与 2 决策步延迟。每臂六航路 61231–61235 或近对头 75121–75125，共 60 架。
+
+| 开发场景 | 原冷启动到达／碰撞 | 新编码冷启动 | 原热启动 | 新编码热启动 | 两热臂单机成本 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 六航路 | 58／2 | 58／2 | 56／4 | 56／4 | 28.5494／29.6801 |
+| 近对头 | 60／0 | 60／0 | 60／0 | 60／0 | 31.9315／31.7071 |
+
+固定惩罚冷启动的逐种子完整数据相同。八臂共 34,067 次交换尝试，逐种子同活跃边发送数严格相等，重复发送 0，丢包 48.9990%–50.0362%，所有成熟状态年龄至少 2，全部零越界且通过 MPC 预测接触检查。新编码实现了变惩罚下的乘子换算，两条开发面板分层中的热启动到达／碰撞保持原值，当前严格冷热收益仍未满足。实验只覆盖上述两类开发场景。摘要 SHA-256 `f52aca55384aa27d9381dbe420fa7745b76782ddcccef5ae8d6ad7c71a532cf8`。[延迟原生配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-canonical-delayed-dual-development.FBm0Iq/delayed-dual-summary.json) · [变惩罚两机算例](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-canonical-delayed-dual-development.FBm0Iq/variable-rho-check.json)
+
+##### Task 67 调速重缩放的全场景原生双面板
+
+固定 v2.1 20k Actor，检查六场景全两面板、12 s MPC、K=2（密集额外 2 轮）、清洁通信。使用全部三个学习头并按当前惩罚换算初始调速对偶。每臂 360 架，零越界、零预测接触违例。
+
+| 面板 | 原热到达／碰撞 | 换算后热启动 | 冷启动 | 三臂单机成本，按列顺序 |
+| --- | ---: | ---: | ---: | --- |
+| 61231–61235 | 342／18 | 352／8 | 354／6 | 24.4210／30.5021／40.1769 |
+| 75121–75125 | 348／12 | 350／10 | 348／12 | 26.3789／32.7762／40.3324 |
+
+相对原热启动分别净增 10、2 架到达。相对冷启动分别净减 2、净增 2 架，保持两面板更低的动作成本。完整收益门控仍未通过，本次运行保留为控制器开发对照。SHA-256 `2ab05fcd28a13fb1a2cbe5195759f2dc73ffbd44715787f698e86a3fb4d14d47`。[原生双面板配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-normalized-speed-dual-dual-development.Vr97GS/scaled-dual-development-summary.json)
+
+##### Task 68 原始轨迹计划步投影教师
+
+固定 v2.2 5k Actor，原生 0.05 s 近对头两组开发面板各 60 架。关投影轨迹原样重放得到 10／50 与 22／38（到达／碰撞），逐种子与正式开发臂吻合。按 12 s 计划步计算可行投影保留标签，原始轨迹分别提供 2,451、2,949 个被旧路径屏蔽的候选标签，含调速 1,981、2,455 个以及分层 429、410 个。只在计划步执行现有蒸馏选出的单轴教师后，两组均 60／0。执行教师控制是反事实诊断，模型的原始评测仍采用原始 Actor 逐帧结果。SHA-256 `258322a75bd06d15d028eaefa43c94a1de145f3c8f6cce3bd3fcd529167df783`。[原始轨迹与单轴教师配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-5k-raw-shadow-teacher-head-on.3rnUVG/shadow-teacher-summary.json)
+
+新增训练选项 `--distill-unprotected-projection`，保留计划 ADMM 步的可行影子标签，执行动作、环境回报、原始续控条件及安全干预惩罚沿用真实行为。两个新增回归分别检查屏蔽和保留的期望分支，并覆盖空窗、不可行标签及原始回报。编辑前 84 项、编辑后 86 项回归通过。8 空域条件 Critic 联用烟测完成 8 次更新，Actor／Critic 损失有限，退出码 0，烟测权重 SHA-256 `c8933511aebeb1d1d055a1df3d56e39044a70fa353561c356d686e6fd14e2fcb`。Task 68 继续使用已冻结快照。[烟测日志](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/raw-shadow-distillation-cpu-smoke.9vp3cx/training/metrics.jsonl)
+
+##### Step 3 Task 68 (v2.2) 10,000 更新里程碑
+
+配置累计至 1,023 决策、2,126 轮、7.6505 updates/s、5855.38 轮/h，Torch 峰值 4012.5 MiB。训练活动区间 PPU 利用率均值 75.28%（131 个样本）。断点 SHA-256 为 `cdde2ac51788e892fa30c8e3fd441564cc1540fe977a730d4467c34f26e8d060`，里程碑摘要 SHA-256 为 `15b1668d41ca1c8d7120b4dee7dc1810248ba965e4fa1ddbd52fe626be4333dd`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-10000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 352／8／0 | 192／168／0 | 232/360 | 0 | `56b61eaab717b5e73aec5051be5d57c0fbd88a82b9c899ad8a2d8d6d12fe7385` |
+| 75121–75125 | 330／30／0 | 174／186／0 | 216/360 | 0 | `30e6fab4e1cc98980686f48fd582a499be8f2b1815d4a55539c6b55fbd9b99e5` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 352／8／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 330／30／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-1.4519768, crossing6-120-native=+1.479126, crossing6-30-native=-3.7937088, crossing6-60-native=+1.8635864，报告 SHA-256 `c5c97d079ee3688efb57cf39731d1ea1a7fd1116278eeb286cdebc4339e86d5a`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `8a4b1e123d0306f1cb8eb461ccd0c705cafbaece4999bca0b8e0f48ff77bf477`。三个热启动头 L2 权重差为 consensus=0.5899115928, altitude_consensus=0.5037937282, willingness=0.1117837366。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 68 10k 开发闭环与同步数复核
+
+相对本试验 5k，两原生面板开投影到达变化为 0、−2，关投影 +48、+10。相对 Task 67 同步数，开投影 −2、−10，关投影 −24、−30。关投影近对头 24／60 与 26／60，相对本试验 5k 分别 +14、+4。近对头在第二面板开投影碰撞由 0 增至 4。四案 Q 为 2／4，256 状态镜像误差 0，全部 MPC 预测接触检查通过。复算两个原始 JSON 同门控条目相符，里程碑摘要 SHA-256 `15b1668d41ca1c8d7120b4dee7dc1810248ba965e4fa1ddbd52fe626be4333dd`。开发准入仍未通过，正式留出保持封存。[10k 原生双面板](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-10000/summary.json)
+
+##### Task 68 六航路蒸馏标签与计划周期开发对照
+
+固定 v2.2 10k Actor，在两组原生 0.05 s 六航路开发各 60 架。关投影轨迹逐种子复现原始评测，分别出现 871、940 个计划步可行投影标签，其中首次碰撞前 645、693 个。以下为到达／碰撞，两组所有臂均无越界。
+
+| 开发面板 | 原始 Actor | 可行标签单轴 | 可行标签全轴 | 每个计划步完整投影 | 完整投影与空窗 MPC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 61231–61235 | 26／34 | 48／12 | 50／10 | 52／8 | 58／2 |
+| 75121–75125 | 24／36 | 36／24 | 30／30 | 46／14 | 54／6 |
+
+计划步单轴标签有可测收益。解开轴约束后，两组相对单轴分别净变 +2、−6，到达仍受可行标签覆盖和空窗行为影响。放开计划步可行标签掩码后为 52／60、46／60，已归档同周期完整 MPC 为 58／60、54／60。上述替换直接执行教师或投影命令，用于区分标签覆盖与部署控制器贡献。影子标签审计 SHA-256 `8abbce2d3f9cf5886d5af1ef6371df6d19703a33b06d5a93b7638a5613347ba8`，五臂配对 SHA-256 `94cb4e9c9eaab2878cf9a7d857f639969c91f75542707a6053ce03610f9b9a39`。[碰撞前标签](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-10k-raw-shadow-teacher-crossing6.vnHjVR/shadow-teacher-summary.json) · [五臂原生结果](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-10k-crossing6-teacher-axis-cadence.hYdnKp/axis-cadence-summary.json)
+
+已冻结 v2.3 待运行快照，20,000 更新仅新增 `--distill-unprotected-projection` 这一训练选项，沿用 v2.2 的其余行为配置和准入。实际采样遥测在 Actor 批次中统计教师与执行动作有差别的可行标签。工作区和快照回归均 86 项通过。首个 8 空域烟测只覆盖至决策 27，Actor 未采到该类标签。16 空域烟测将采样覆盖延至冲突窗口，完成 16 次更新并实际采样 114 个标签，损失有限。快照输入清单 SHA-256 `81932db044b316f5644d1b361ebd2c364e26c1e1706e61ef0cabdde4ba5d685c`，配置 SHA-256 `181b127631a8ded7fbb6dde200ff7bbc1ba7bc25fc27e28558d70f0e4461a4e0`。Task 68 继续占用既有单卡，v2.3 等待其完整开发验收。[配置差异](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/v22-config-delta.json) · [快照回归](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/preflight.log) · [真实冲突窗口烟测](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/cpu-smoke-crossing-window.log)
+
+##### Step 3 Task 68 (v2.2) 15,000 更新里程碑
+
+配置累计至 1,523 决策、3,343 轮、7.4787 updates/s、6000.32 轮/h，Torch 峰值 4012.5 MiB。训练活动区间 PPU 利用率均值 74.72%（201 个样本）。断点 SHA-256 为 `a10adba4eed0b22e31e69eb8797ae00630e5ac582775cdafd786af154bec1675`，里程碑摘要 SHA-256 为 `3b06e77f8e0874c9ab4f458878a9bf551cdbea7cccdb40e68a3fadba52c0351c`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-15000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 336／24／0 | 214／146／0 | 232/360 | 0 | `720982fbd629c789d72afeac344b179ad919488dba538837fbb72afc2710a2b3` |
+| 75121–75125 | 334／26／0 | 198／162／0 | 216/360 | 0 | `e2a58cd164aad6cb41b51433f6bcc68cba30ce4baa89f34e18128278d6afc71f` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 336／24／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 334／26／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 3/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-0.030822754, crossing6-120-native=+1.8904114, crossing6-30-native=-3.4166107, crossing6-60-native=+0.93251038，报告 SHA-256 `6976a4395be9d4045bb6574b4bb588d2c78e54fdb93e4cc4410482e1be1ca22b`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `a56d1ace5af608302467e006c03f62fafe42152cfbd68800351fca18025c1174`。三个热启动头 L2 权重差为 consensus=0.6745322811, altitude_consensus=0.6028132237, willingness=0.1301616155。双开发与诊断综合晋升为 未通过。
+
+
+##### Step 3 Task 68 (v2.2) 20,000 更新里程碑
+
+配置累计至 2,023 决策、4,508 轮、7.3986 updates/s、6003.54 轮/h，Torch 峰值 4012.5 MiB。训练活动区间 PPU 利用率均值 74.25%（271 个样本）。断点 SHA-256 为 `079c0f032793a86798e1be8bd5331964d2c8d2bbedb2e44ee1288a2654597aa7`，里程碑摘要 SHA-256 为 `794d030b2b85c82271c3b6c846554e140df24532cb7ce7d660444b1855cf9948`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/milestone-20000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 348／12／0 | 212／148／0 | 232/360 | 0 | `e472fe4a159ef102be752fdb582f496f799cdd74bfd641566dc05f06ca2fe5f2` |
+| 75121–75125 | 344／16／0 | 186／174／0 | 216/360 | 0 | `aaa2eadd184caf93d9afd75b20070f0a7321516e485c19cbcdf6d641f07ce43e` |
+开发面板 61231 v1.1 同种子开投影参考 356 到达／4 碰撞／0 越界，本次 348／12／0，未决 0。
+开发面板 75121 v1.1 同种子开投影参考 355 到达／4 碰撞／1 越界，本次 344／16／0，未决 0。
+
+四案 Q 原生变更飞机 2/4、全活动飞机 2/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-0.40452194, crossing6-120-native=+0.93965912, crossing6-30-native=-2.2648811, crossing6-60-native=+1.3895264，报告 SHA-256 `9a1e6b2b72e2a543fb798c531bf4767d3d65a81b37072af860b9bf9c502cf7a4`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `02c7ac2a44efd060241b17117319f4594c8fbbcafbe5949415895b5478a43e4d`。三个热启动头 L2 权重差为 consensus=0.7077600982, altitude_consensus=0.637272872, willingness=0.13691534。双开发与诊断综合晋升为 未通过。
+
+
+##### Task 68 v2.2 完整训练结案与后续对照
+
+SOFY Task 68 正常退出，完成 20,000 更新、4,508 轮，活跃训练 7.3986 updates/s、6003.54 轮/h。15k 原生两面板开投影 336／24、334／26，到达／碰撞，关投影到达 214、198。20k 开投影 348／12、344／16，关投影到达 212、186。15k 的两组关投影到达是本轮峰值。所有断点四案 Q 均 2／4，256 状态镜像误差均 0。20k 三头 L2 为 0.70776010、0.63727287、0.13691534。四个断点均未通过门控，正式留出继续封存。15k 和 20k 两组面板、Q、镜像、权重及摘要重新校验。完整摘要 SHA-256 `de2b28dd524fc7f8ee7f9673d8568f801faae14d79068407fc264b70052b82e0`。[结案摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.2-conditioned-raw-20k.CzLtLE/stage1-summary.json)
+
+固定 v2.1 20k Actor，在原生六航路两组五种子、12 s 清洁通信且严格 K=1（额外轮数 0）下，冷启动到达／碰撞为 58／2、54／6，原热为 60／0、54／6，调速对偶重缩放热启动为 60／0、60／0。重缩放在这两组六航路 K=1 对照均严格优于冷启动，单机动作成本为 41.6166、49.8469，冷启动为 31.0697、34.3668。该验证覆盖六航路清洁通信单轮，完整多轮及延迟收益仍待通过。SHA-256 `35d35d2881a8cc248ecabf549583871aff03633dd992000e065e3651836f24ca`。[固定单轮对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v21-fixed-k1-warm-prior-crossing6.C4vszS/k1-development-summary.json)
+
+在同一 v2.2 10k 原生近对头原始轨迹状态上，分别求 `0.25 × raw Q loss` 和 `0.12 × projection loss` 对路由 logits 与调速输出的梯度，按每状态 8 次 Gumbel 采样归并。初始帧调速余弦分别 −0.8075、−0.8471，原始 Q 梯度范数为教师约 1.93、2.01 倍。决策 24 与 48 的调速余弦为正，说明局部冲突集中于部分时间。第一面板决策 60 的路由 Q 梯度范数为教师约 6.35 倍。此为两项损失对模型输出的局部度量。SHA-256 `b253bdacfbe87b67db6e5daee3fca7e759a75f1883a100d50bc36359743362d5`。[原始轨迹梯度](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-10k-head-on-raw-q-teacher-gradients.MARQDH/weighted-gradient-summary.json)
+
+同一 10k Actor 的 ±15° 原生配对，比较原始模型及按计划步直接执行可行单轴教师。第一面板正／负偏航从 28／60、26／60 到 46／60、40／60，第二面板从 26／60、22／60 到 40／60、36／60。四个教师臂 60／60 达到连续三步航向对准条件，仍分别有 14、20、20、24 架碰撞。SHA-256 `0dfe86c1fb281117fa9383901b08dd361ba45f9223f9353575341e7caaa7f168`。[偏航教师配对](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v22-10k-shadow-teacher-yaw-development.EARE12/yaw-shadow-summary.json)
+
+##### Task 69 v2.3 影子教师训练启动
+
+Task 68 完整结案后复用既有 SOFY 单卡启动 Task 69，状态 RUNNING。以冻结 v1 15k 同时初始化 Actor、Critic 与锚，512 空域、20,000 次更新。相对 v2.2 增加计划步原始轨迹蒸馏，并在 Actor 批次计数实际收到的标签。发卡前独立快照回归 86 passed，冲突窗口烟测 Actor 采样标签 114。每 5k 保留原生 0.05 s 双面板开关投影、四案 Q、256 状态镜像和三头 L2 验收，正式留出继续封存。
+
+输入清单 SHA-256 `81932db044b316f5644d1b361ebd2c364e26c1e1706e61ef0cabdde4ba5d685c`，提交配置 `181b127631a8ded7fbb6dde200ff7bbc1ba7bc25fc27e28558d70f0e4461a4e0`，设备实际配置 `108828ca823e87c6d0679e52a67b69485dba60ca744823a0afc97c917832dd44`。[提交日志](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/submit.log) · [实际配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/training/config.json)
+
+Task 69 原始轨迹投影标签已进入 PPU Actor 批次。在 1,770 更新已完成 220 轮，Actor 累计采样教师与执行动作有差别的可行标签 694 个。Actor／Critic 损失均有限，早段吞吐 10.8029 updates/s。[PPU 训练遥测](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/training/metrics.jsonl)

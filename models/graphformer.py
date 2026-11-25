@@ -169,10 +169,17 @@ class Critic(nn.Module):
         self.encoder = GraphFormer(node_features=24 + action_features, width=width, **architecture)
         self.value = nn.Sequential(nn.Linear(width + action_features, width), nn.SiLU(), nn.Linear(width, 1))
 
-    def forward(self, node_features, edge_features, adjacency, active, action, *, risk_head=None):
+    def forward(self, node_features, edge_features, adjacency, active, action, *, risk_head=None,
+                raw_value_head=None, raw_airspaces=None):
         nodes, _ = self.encoder(torch.cat((node_features, action), dim=-1), edge_features, adjacency, active)
         features = torch.cat((nodes, action), dim=-1)
-        value = self.value(features).squeeze(-1).masked_fill(~active, 0.0)
+        if raw_value_head is None:
+            value = self.value(features)
+        elif raw_airspaces is None:
+            value = raw_value_head(features)
+        else:
+            value = torch.where(raw_airspaces[:, None, None], raw_value_head(features), self.value(features))
+        value = value.squeeze(-1).masked_fill(~active, 0.0)
         return value if risk_head is None else (value, risk_head(features).squeeze(-1))
 
 
@@ -182,6 +189,10 @@ class TwinCritic(nn.Module):
         self.first = Critic(**architecture)
         self.second = Critic(**architecture)
 
-    def forward(self, node_features, edge_features, adjacency, active, action, *, risk_heads=(None, None)):
+    def forward(self, node_features, edge_features, adjacency, active, action, *, risk_heads=(None, None),
+                raw_value_heads=(None, None), raw_airspaces=None):
         inputs = (node_features, edge_features, adjacency, active, action)
-        return self.first(*inputs, risk_head=risk_heads[0]), self.second(*inputs, risk_head=risk_heads[1])
+        return (
+            self.first(*inputs, risk_head=risk_heads[0], raw_value_head=raw_value_heads[0], raw_airspaces=raw_airspaces),
+            self.second(*inputs, risk_head=risk_heads[1], raw_value_head=raw_value_heads[1], raw_airspaces=raw_airspaces),
+        )

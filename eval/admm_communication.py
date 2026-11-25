@@ -89,10 +89,15 @@ class _Mailbox:
 
 
 class _DelayedLayer:
-    def __init__(self, exchange, mailbox, origin):
+    def __init__(self, exchange, mailbox, origin, penalty=None):
         self.exchange = exchange
         self.mailbox = mailbox
         self.origin = origin
+        self.penalty = penalty
+
+    def _scale(self, dual):
+        return (self.penalty.to(dtype=dual.dtype, device=dual.device)
+                if torch.is_tensor(self.penalty) else dual.new_tensor(self.penalty)).unsqueeze(-1)
 
     def receive(self, edges, consensus, dual):
         packet = self.mailbox.latest
@@ -106,15 +111,17 @@ class _DelayedLayer:
         self.exchange.earliest_age.copy_(torch.minimum(self.exchange.earliest_age, minimum))
         self.exchange.latest_age.copy_(torch.maximum(self.exchange.latest_age, age.amax(dim=(-2, -1))))
         values = packet.consensus if self.origin is None else packet.consensus - self.origin
+        received_dual = packet.dual if self.penalty is None else packet.dual / self._scale(dual)
         return (torch.where(valid.unsqueeze(-1), values, consensus),
-                torch.where(valid.unsqueeze(-1), packet.dual, dual))
+                torch.where(valid.unsqueeze(-1), received_dual, dual))
 
     def send(self, edges, consensus, dual):
         owner = self.exchange
         accepted = owner(edges & owner.alive_pairs)
         arrival = owner.tick + owner.delay
         values = consensus if self.origin is None else consensus + self.origin
-        packet = _Packet(accepted, values, dual, torch.full_like(accepted, owner.tick, dtype=torch.long))
+        stored_dual = dual if self.penalty is None else dual * self._scale(dual)
+        packet = _Packet(accepted, values, stored_dual, torch.full_like(accepted, owner.tick, dtype=torch.long))
         # Several exchanges of one edge may share an arrival tick. Retain the last accepted state.
         self.mailbox.pending[arrival] = _Packet.merge(self.mailbox.pending.get(arrival), packet)
         count = accepted.sum(dim=(-2, -1))
@@ -159,12 +166,12 @@ class DelayedPairExchange(PairExchange):
             for arrival, pending in mailbox.pending.items():
                 mailbox.pending[arrival] = pending.with_valid(pending.valid & self.alive_pairs)
 
-    def layer(self, name, origin=None):
+    def layer(self, name, origin=None, penalty=None):
         if self.alive_pairs is None:
             raise ValueError("Advance the communication clock before solving")
         if origin is not None:
             origin = torch.stack(torch.broadcast_tensors(origin.unsqueeze(-1), origin.unsqueeze(-2)), dim=-1)
-        return _DelayedLayer(self, self.mailboxes.setdefault(name, _Mailbox()), origin)
+        return _DelayedLayer(self, self.mailboxes.setdefault(name, _Mailbox()), origin, penalty=penalty)
 
     def report(self):
         rows = super().report()

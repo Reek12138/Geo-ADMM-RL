@@ -134,6 +134,11 @@ def _save(learner, args, decision, totals, filename):
         state["admm_warmstart_reflection"] = "even"
     if learner.collision_heads is not None:
         state["collision_critic"] = learner.collision_state()
+    if learner.raw_value_heads is not None:
+        state["raw_critic"] = {
+            "value_heads": learner.raw_value_heads.state_dict(),
+            "target_value_heads": learner.target_raw_value_heads.state_dict(),
+        }
     def save():
         with temporary.open("wb") as handle:
             torch.save(state, handle)
@@ -192,7 +197,9 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     horizon = CollisionHorizon(args.collision_label_horizon) if args.collision_label_horizon else None
     collision_returns = bool(args.multi_step_return and args.collision_critic_weight and args.collision_critic_target == "td")
     return_window = (MultiStepReturns(args.return_window, learner.discount, aggregate=args.multi_step_return,
-                                      collision_returns=collision_returns) if args.return_window > 1 else None)
+                                      collision_returns=collision_returns,
+                                      window_events=getattr(args, "window_terminal_events", False))
+                     if args.return_window > 1 else None)
     period = getattr(args, "admm_communication_period", None)
     gap_policy = getattr(args, "admm_gap_policy", "hold")
     interval = max(1, int(round(period / args.control_dt))) if period is not None else 1
@@ -253,6 +260,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     outcomes_by_traffic = torch.zeros((len(MIXTURE_NAMES), len(initial_counts)), dtype=torch.long, device=device)
     unprotected = None
     step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
+    distill_unprotected_projection = getattr(args, "distill_unprotected_projection", False)
+    distill_gap_mpc = getattr(args, "distill_gap_mpc", False)
+    shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
+    gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
     step_projection_rng = None
     if args.unprotected_rollout_fraction:
         projection_rng = torch.Generator(device=device).manual_seed(args.seed + 19)
@@ -316,8 +327,11 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     losses[1] += actor
                     if coordination_losses is not None:
                         coordination_losses.add_(learner.last_coordination_loss)
+                    actor_sample = actor_batch if actor_batch is not None else batch
+                    if shadow_labels_sampled is not None:
+                        teacher_delta = (actor_sample.teacher - actor_sample.action[..., 4:]).square().sum(-1)
+                        shadow_labels_sampled.add_((actor_sample.teacher_mask & (teacher_delta > 1e-4)).sum())
                     if args.stratified_replay:
-                        actor_sample = actor_batch if actor_batch is not None else batch
                         actor_events.add_(torch.nn.functional.one_hot(actor_sample.events,
                                                                       num_classes=len(REPLAY_EVENTS)).sum(dim=0))
 
@@ -340,6 +354,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         feasible = torch.zeros_like(graph[-1])
         safety_override = torch.zeros_like(graph[-1])
         scheduled = bool(args.admm_k) and ((decision - 1) % interval == 0)
+        in_conflict = None
+        gap_feasible = None
         if scheduled:
             executed, feasible = project(action, physical, graph[2], graph[3], consensus)
             safety_override = graph[-1]
@@ -348,9 +364,9 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         elif args.admm_k and gap_policy == "mpc":
             route_heading = (corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
                              if use_corridor_recovery else None)
-            executed, _, _, in_conflict = plan_gap_maneuver(
+            executed, _, _, in_conflict, gap_feasible = plan_gap_maneuver(
                 physical, graph[3], executed, margin=gap_margin, route_heading=route_heading,
-                return_conflict_mask=True,
+                return_conflict_mask=True, return_feasible_mask=True,
             )
             safety_override = graph[-1] & in_conflict
         step_raw = None
@@ -358,10 +374,13 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             step_raw = unprotected
         elif step_projection_rng is not None:
             step_raw = torch.rand(graph[-1].shape[0], device=device, generator=step_projection_rng) < step_unprotected_fraction
+        teacher = executed
+        distill_tick = scheduled or (distill_gap_mpc and bool(args.admm_k) and gap_policy == "mpc")
         if step_raw is not None:
             executed = torch.where(step_raw[:, None, None], action[..., 4:], executed)
-            feasible = feasible & ~step_raw.unsqueeze(-1)
             safety_override = safety_override & ~step_raw.unsqueeze(-1)
+            if not (distill_tick and distill_unprotected_projection):
+                teacher = executed
         if args.overlap_native:
             environment.start_step(executed)
             learn(decision)
@@ -381,7 +400,17 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                                   dense=args.dense_risk, overlap=args.overlap_risk).masked_fill(terminal, 0.0)
             reward = reward - args.lookahead_weight * risk
             accumulated_risk += risk.sum()
-        learned_projection = graph[-1] & feasible & (correction > 1e-4) if scheduled else torch.zeros_like(graph[-1])
+        learned_projection = torch.zeros_like(graph[-1])
+        if scheduled:
+            # Keep feasible shadow labels separate from raw execution and its reward.
+            teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
+                                  if distill_unprotected_projection else correction)
+            learned_projection = graph[-1] & feasible & (teacher_correction > 1e-4)
+        elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
+            teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
+                                  if distill_unprotected_projection else correction)
+            learned_projection = graph[-1] & in_conflict & gap_feasible & (teacher_correction > 1e-4)
+            gap_mpc_labels_recorded += learned_projection.sum()
         category = info.get("category")
         if category is None:
             category = torch.zeros_like(done, dtype=torch.long)
@@ -395,7 +424,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             next_is_gap = decision % interval != 0
             gap_phase = torch.tensor([[current_is_gap, next_is_gap]], dtype=torch.bool,
                                      device=device).expand(action.shape[0], 2)
-        transition = Rollout(graph, replay_action, reward, future, terminal, executed, learned_projection,
+        transition = Rollout(graph, replay_action, reward, future, terminal, teacher, learned_projection,
                              physical, category, events,
                              info["collision_aircraft"] if args.collision_critic_weight else None,
                              route_count=info["route_count"] if args.stratified_replay else None,
@@ -466,6 +495,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 result["previous_outcomes_available"] = "outcome_counts" in resume
             if coordination_losses is not None:
                 result["coordination_loss"] = float(coordination_losses) / max(actor_updates_done, 1)
+            if shadow_labels_sampled is not None:
+                result["sampled_unprotected_projection_labels"] = int(shadow_labels_sampled)
+            if gap_mpc_labels_recorded is not None:
+                result["recorded_gap_mpc_projection_labels"] = int(gap_mpc_labels_recorded)
             if args.anchor:
                 result["anchor_weight"] = learner.current_anchor_weight
             if collision_losses is not None:
@@ -596,6 +629,15 @@ def train(args, *, monitor=None):
         raise ValueError("Choose either episode-level or per-step unprotected sampling")
     if (args.unprotected_rollout_fraction or step_unprotected) and (not args.admm_k or not args.executed_action_critic):
         raise ValueError("Mixed projection sampling requires ADMM and execution-aligned critic actions")
+    if getattr(args, "distill_unprotected_projection", False) and not (
+            (args.unprotected_rollout_fraction or step_unprotected) and args.projection_weight > 0):
+        raise ValueError("Distilling unprotected projection needs raw exploration and a positive projection weight")
+    if getattr(args, "distill_gap_mpc", False) and not (
+            args.admm_k and period is not None and period > args.control_dt
+            and args.admm_gap_policy == "mpc" and args.projection_weight > 0):
+        raise ValueError("Gap-tick MPC distillation requires periodic ADMM, MPC gap policy, and positive projection weight")
+    if getattr(args, "window_terminal_events", False) and not (args.multi_step_return and args.return_window >= 2):
+        raise ValueError("Window terminal event aggregation requires multi-step returns")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -604,6 +646,12 @@ def train(args, *, monitor=None):
     raw_q_weight = getattr(args, "raw_q_weight", 0.0)
     if not isfinite(raw_q_weight) or not 0 <= raw_q_weight <= 1:
         raise ValueError("Raw Q weight must be between zero and one")
+    condition_raw_critic = getattr(args, "condition_raw_critic", False)
+    if condition_raw_critic and not (0 < args.unprotected_rollout_fraction < 1
+                                    and 0 <= raw_q_weight < 1
+                                    and args.projected_target_action and args.projected_actor_ste):
+        raise ValueError("Continuation-conditioned Q requires mixed episode rollouts, projected targets and STE, "
+                         "and a raw Q weight in [0, 1)")
     if getattr(args, "anchor_decay_updates", 2000) < 0:
         raise ValueError("Anchor decay updates must be nonnegative")
     if (args.projected_target_action or args.projected_actor_ste) and (not args.admm_k or not args.executed_action_critic):
@@ -662,6 +710,8 @@ def train(args, *, monitor=None):
     args.selected_altitude_observation = profile.selected_altitude_observation
     resume = source if args.resume else None
     if resume:
+        if ("raw_critic" in resume) != condition_raw_critic:
+            raise ValueError("Resume must use the checkpoint's --condition-raw-critic setting")
         expected = ("decisions", "episodes", "updates", "target_actor", "target_critic",
                     "actor_optimizer", "critic_optimizer")
         if any(key not in resume for key in expected):
@@ -682,6 +732,7 @@ def train(args, *, monitor=None):
                   dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
+                  condition_raw_critic=condition_raw_critic,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -700,10 +751,14 @@ def train(args, *, monitor=None):
     if args.initialize_critic:
         learner.critic.load_state_dict(source["critic"])
         learner.target_critic.load_state_dict(source["critic"])
+        if condition_raw_critic:
+            learner.initialize_raw_value_heads(source.get("raw_critic"))
     if resume:
         learner.critic.load_state_dict(resume["critic"])
         learner.target_actor.load_state_dict(resume["target_actor"])
         learner.target_critic.load_state_dict(resume["target_critic"])
+        if condition_raw_critic:
+            learner.initialize_raw_value_heads(resume["raw_critic"], resume=True)
         learner.actor_optimizer.load_state_dict(resume["actor_optimizer"])
         learner.critic_optimizer.load_state_dict(resume["critic_optimizer"])
         learner.updates = int(resume["updates"])
@@ -851,6 +906,12 @@ def build_parser():
                         help="Fraction of simulated episodes that execute only the learned policy's actions")
     parser.add_argument("--unprotected-step-fraction", type=float, default=0.0,
                         help="Per-decision probability of executing raw actions for one step without poisoning multi-step continuations")
+    parser.add_argument("--distill-unprotected-projection", action="store_true",
+                        help="Keep feasible scheduled projection targets for raw exploration without executing them")
+    parser.add_argument("--distill-gap-mpc", action="store_true",
+                        help="Distill feasible decentralized gap-tick MPC conflict resolutions into the actor")
+    parser.add_argument("--window-terminal-events", action="store_true",
+                        help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")
     parser.add_argument("--timed-departures", action="store_true")
     parser.add_argument("--correlated-yaw", action="store_true",
@@ -867,6 +928,8 @@ def build_parser():
     parser.add_argument("--raw-risk-weight", type=float, default=0.0)
     parser.add_argument("--raw-q-weight", type=float, default=0.0,
                         help="Weight on direct unprojected Q(s, a_raw) blended with projected-STE Q in the actor loss")
+    parser.add_argument("--condition-raw-critic", action="store_true",
+                        help="Use separate Q value heads for protected and fully unprotected episode continuations")
     parser.add_argument("--expected-mode-risk", action="store_true",
                         help="Average the actor's pair risk over both aircraft's action mode probabilities")
     parser.add_argument("--collision-critic-weight", type=float, default=0.0,
