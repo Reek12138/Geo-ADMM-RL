@@ -1556,4 +1556,204 @@ def test_exp6_one_step_config_verification_tolerates_legacy_configs(tmp_path):
     assert verified["updates"] == 15000 and verified["decisions"] == 1523
 
 
+def test_gap_phase_replay_and_multistep_route_projectors_by_phase():
+    from train.td3 import mirror_replay_batch, project_critic_action
+
+    def make_step(step_idx, interval):
+        nodes = torch.zeros(1, 2, 24)
+        edges = torch.zeros(1, 2, 2, 18)
+        adj = torch.zeros(1, 2, 2, dtype=torch.bool)
+        active = torch.ones(1, 2, dtype=torch.bool)
+        graph = (nodes, edges, adj, active)
+        phys = (
+            torch.zeros(1, 2, 3), torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]]),
+            torch.full((1, 2), 180.0), torch.zeros(1, 2),
+            torch.full((1, 2), 180.0), torch.full((1, 2), 180.0), torch.zeros(1, 2),
+        )
+        action = torch.zeros(1, 2, 7)
+        action[..., 0] = 1.0
+        reward = torch.full((1, 2), float(step_idx + 1))
+        terminal = torch.zeros(1, 2, dtype=torch.bool)
+        teacher = torch.zeros(1, 2, 3)
+        mask = torch.zeros(1, 2, dtype=torch.bool)
+        cat = torch.zeros(1, dtype=torch.long)
+        cur_gap = step_idx % interval != 0
+        nxt_gap = (step_idx + 1) % interval != 0
+        gap_phase = torch.tensor([[cur_gap, nxt_gap]], dtype=torch.bool)
+        return Rollout(graph, action, reward, graph, terminal, teacher, mask, phys, cat,
+                       next_physical=phys, gap_phase=gap_phase)
+
+    # Interval = 3 (18 s cadence) with 2-step window: step 0 is ADMM (False), bootstrap step 2 is gap (True).
+    window = MultiStepReturns(2, 0.99, aggregate=True)
+    assert window.append(make_step(0, 3)) is None
+    out0 = window.append(make_step(1, 3))
+    assert out0.gap_phase.tolist() == [[False, True]]
+    out1 = window.append(make_step(2, 3))
+    assert out1.gap_phase.tolist() == [[True, False]]
+
+    replay = DeviceReplay(4, "cpu", 7, successor_geometry=True, gap_labels=True)
+    replay.append(out0)
+    replay.append(out1)
+    batch = mirror_replay_batch(replay._take(torch.tensor([0, 1])))
+    assert batch.gap_phase.tolist() == [[False, True], [True, False], [False, True], [True, False]]
+
+    admm_seen, gap_seen = [], []
+
+    def fake_admm(proposal, physical, adjacency, active, consensus):
+        admm_seen.append(proposal.shape[0])
+        return torch.full_like(proposal[..., 4:], 0.5), active
+
+    def fake_gap(proposal, physical, adjacency, active):
+        gap_seen.append(proposal.shape[0])
+        return torch.full_like(proposal[..., 4:], -0.5)
+
+    actor = Actor(width=32, equivariant_actor=True)
+    policy = actor(*batch.graph)
+    proposal = encode_action(policy)
+    cur_exec = project_critic_action(fake_admm, policy, proposal, batch.graph, batch.physical, None,
+                                     gap_projector=fake_gap, is_gap=batch.gap_phase[:, 0])
+    nxt_exec = project_critic_action(fake_admm, policy, proposal, batch.next_graph, batch.next_physical, None,
+                                     gap_projector=fake_gap, is_gap=batch.gap_phase[:, 1])
+    assert admm_seen == [2, 2] and gap_seen == [2, 2]
+    torch.testing.assert_close(cur_exec[[0, 2], :, 4:], torch.full((2, 2, 3), 0.5))
+    torch.testing.assert_close(cur_exec[[1, 3], :, 4:], torch.full((2, 2, 3), -0.5))
+    torch.testing.assert_close(nxt_exec[[0, 2], :, 4:], torch.full((2, 2, 3), -0.5))
+    torch.testing.assert_close(nxt_exec[[1, 3], :, 4:], torch.full((2, 2, 3), 0.5))
+
+
+def test_gap_mpc_rollout_skips_false_hold_distillation_and_clear_penalty(tmp_path):
+    class ClearEnv:
+        def __init__(self):
+            self.category = torch.tensor([1, 2], dtype=torch.long)
+            pos = torch.tensor([
+                [[0.0, 0.0, 0.0], [30000.0, 8000.0, 182.88]],
+                [[0.0, 0.0, 0.0], [30000.0, 8000.0, 182.88]],
+            ])
+            direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]], [[1.0, 0.0], [-1.0, 0.0]]])
+            speed = torch.full((2, 2), 180.0)
+            zero = torch.zeros(2, 2)
+            self.physical = (pos, direction, speed, zero, speed, speed, pos[..., 2].clone())
+
+        def _graph(self):
+            nodes = torch.zeros(2, 2, 24)
+            nodes[..., 6] = 1.0
+            edges = torch.zeros(2, 2, 2, 18)
+            adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+            active = torch.ones(2, 2, dtype=torch.bool)
+            return nodes, edges, adj, active
+
+        def reset(self):
+            return self._graph()
+
+        def step(self, executed):
+            done = torch.zeros(2, dtype=torch.bool)
+            zero = torch.zeros(2, dtype=torch.long)
+            info = {"arrivals": zero, "collisions": zero, "exits": zero, "timeouts": zero,
+                    "category": self.category, "route_count": torch.tensor([2, 4])}
+            return self._graph(), torch.ones(2, 2), done, info
+
+    args = bluesky_td3.build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(tmp_path / "run"),
+        "--width", "32", "--envs", "2", "--aircraft", "2", "--decisions", "4",
+        "--warmup", "2", "--batch", "2", "--inference-batch", "2", "--replay", "16",
+        "--updates", "2", "--admm-k", "2", "--admm-communication-period", "12",
+        "--admm-gap-policy", "mpc", "--executed-action-critic", "--projected-target-action",
+        "--projected-actor-ste", "--projection-weight", "0.25", "--log-every", "2",
+        "--detection-km", "20", "--geodesic-navigation", "--no-far-conflict-observation",
+        "--no-selected-altitude-observation",
+        "--cross-track-observation", "--unprotected-step-fraction", "0.25",
+    ])
+    assert args.mpc_corridor_recovery is False
+    args.output.mkdir(parents=True, exist_ok=True)
+    learner = TD3(device="cpu", width=32, learning_rate=1e-4, projection_weight=0.25)
+    # Bias actor strongly toward speed mode (mode 1) with non-zero speed so gap-MPC holds [0, 0, 0] on clear pairs.
+    with torch.no_grad():
+        learner.actor.router.weight.zero_()
+        learner.actor.router.bias.copy_(torch.tensor([-5.0, 5.0, -5.0, -5.0]))
+        learner.actor.speed.weight.zero_()
+        learner.actor.speed.bias.copy_(torch.tensor([2.0, 0.0]))
+
+    captured = []
+    orig_append = DeviceReplay.append
+
+    def spy_append(self, rollout):
+        captured.append(rollout)
+        return orig_append(self, rollout)
+
+    DeviceReplay.append = spy_append
+    try:
+        bluesky_td3._run(args, torch.device("cpu"), learner, ClearEnv())
+    finally:
+        DeviceReplay.append = orig_append
+
+    assert len(captured) == 4
+    # Odd step indices (decision 2 and 4 -> captured[1], captured[3]) are MPC gap ticks on conflict-free aircraft:
+    # teacher_mask (learned_projection) must be False and reward must stay unpenalized (1.0).
+    for gap_idx in (1, 3):
+        assert not captured[gap_idx].teacher_mask.any()
+        assert captured[gap_idx].gap_phase[:, 0].all()
+        torch.testing.assert_close(captured[gap_idx].reward, torch.ones_like(captured[gap_idx].reward))
+
+
+def test_critic_warmup_separate_actor_lr_raw_q_and_anchor_options():
+    nodes = torch.zeros(2, 2, 24)
+    nodes[0, 0, 8] = 0.0  # Off-route yaw aircraft (LNAV off, no conflict edges)
+    nodes[0, 0, 5] = 0.34
+    nodes[0, 0, 6] = 0.94
+    edges = torch.zeros(2, 2, 2, 18)
+    adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+    active = torch.ones(2, 2, dtype=torch.bool)
+    graph = (nodes, edges, adj, active)
+    phys = (
+        torch.zeros(2, 2, 3), torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]] * 2),
+        torch.full((2, 2), 180.0), torch.zeros(2, 2),
+        torch.full((2, 2), 180.0), torch.full((2, 2), 180.0), torch.zeros(2, 2),
+    )
+    action = torch.zeros(2, 2, 7)
+    action[..., 0] = 1.0
+    batch = Rollout(
+        graph, action, torch.ones(2, 2), graph, torch.zeros(2, 2, dtype=torch.bool),
+        torch.zeros(2, 2, 3), torch.zeros(2, 2, dtype=torch.bool), phys,
+        torch.tensor([2, 1], dtype=torch.long), next_physical=phys,
+        gap_phase=torch.tensor([[False, True], [True, False]]),
+    )
+    ref_actor = Actor(width=32, equivariant_actor=True)
+    with torch.no_grad():
+        ref_actor.router.bias.copy_(torch.tensor([0.0, 0.0, 0.0, 3.0]))
+    learner = TD3(
+        device="cpu", width=32, equivariant_actor=True,
+        learning_rate=6e-4, actor_learning_rate=1.5e-4,
+        critic_warmup_updates=2, raw_q_weight=0.25,
+        anchor_state=ref_actor.state_dict(), anchor_weight=0.2,
+        anchor_all_active=True, anchor_decay_updates=0,
+    )
+    assert learner.critic_optimizer.param_groups[0]["lr"] == 6e-4
+    assert learner.actor_optimizer.param_groups[0]["lr"] == 1.5e-4
+    assert learner.current_anchor_weight == 0.2
+
+    actor_before = [p.clone() for p in learner.actor.parameters()]
+    target_critic_before = [p.clone() for p in learner.target_critic.parameters()]
+
+    def noop_admm(proposal, physical, adjacency, active_mask, consensus):
+        return proposal[..., 4:], active_mask
+
+    def noop_gap(proposal, physical, adjacency, active_mask):
+        return torch.zeros_like(proposal[..., 4:])
+
+    # Updates 1 and 2 are inside critic_warmup_updates=2: actor stays frozen, target_critic still Polyak-updates!
+    _, a1 = learner.update(batch, target_projector=noop_admm, actor_projector=noop_admm, gap_projector=noop_gap)
+    _, a2 = learner.update(batch, target_projector=noop_admm, actor_projector=noop_admm, gap_projector=noop_gap)
+    assert a1 is None and a2 is None
+    assert all(torch.equal(p, q) for p, q in zip(learner.actor.parameters(), actor_before, strict=True))
+    assert any(not torch.equal(p, q) for p, q in zip(learner.target_critic.parameters(), target_critic_before, strict=True))
+
+    # Updates 3 and 4 exceed warmup: update 4 performs actor step with raw_q_weight and constant anchor_all_active.
+    _, a3 = learner.update(batch, target_projector=noop_admm, actor_projector=noop_admm, gap_projector=noop_gap)
+    _, a4 = learner.update(batch, target_projector=noop_admm, actor_projector=noop_admm, gap_projector=noop_gap)
+    assert a3 is None and a4 is not None and torch.isfinite(a4)
+    assert learner.current_anchor_weight == 0.2
+    assert any(not torch.equal(p, q) for p, q in zip(learner.actor.parameters(), actor_before, strict=True))
+
+
+
 

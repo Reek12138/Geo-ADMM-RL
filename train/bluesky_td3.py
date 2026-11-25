@@ -193,12 +193,17 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     collision_returns = bool(args.multi_step_return and args.collision_critic_weight and args.collision_critic_target == "td")
     return_window = (MultiStepReturns(args.return_window, learner.discount, aggregate=args.multi_step_return,
                                       collision_returns=collision_returns) if args.return_window > 1 else None)
+    period = getattr(args, "admm_communication_period", None)
+    gap_policy = getattr(args, "admm_gap_policy", "hold")
+    interval = max(1, int(round(period / args.control_dt))) if period is not None else 1
+    gap_labels = bool(args.admm_k) and interval > 1
     replay = DeviceReplay(args.replay, device, args.seed + 1, stratified=args.stratified_replay,
                           terminal_replay=args.terminal_replay, collision_labels=bool(args.collision_critic_weight),
                           observed_collision_labels=horizon is not None, route_counts=args.stratified_replay,
                           topology_replay=args.topology_replay, collision_returns=collision_returns,
                           protection_labels=bool(args.unprotected_rollout_fraction),
-                          successor_geometry=args.projected_target_action)
+                          successor_geometry=args.projected_target_action,
+                          gap_labels=gap_labels)
     project = partial(protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
                       by_component=args.component_projection, vertical_heading=args.vertical_heading,
                       directional_heading=args.directional_heading, extra_rounds=args.dense_extra_rounds,
@@ -208,6 +213,18 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                       exact_layer_forecast=getattr(args, "exact_layer_forecast", False),
                       preserve_imminent_clearance=getattr(args, "preserve_imminent_clearance", False),
                       joint_layer_reserve=args.joint_layer_reserve)
+    gap_margin = getattr(args, "batched_layer_margin", 0.0) or 6.0
+
+    def _hold_gap_projector(proposal, physical, adjacency, active):
+        return torch.zeros_like(proposal[..., 4:])
+
+    def _mpc_gap_projector(proposal, physical, adjacency, active):
+        commands, _, _ = plan_gap_maneuver(physical, active, proposal[..., 4:], margin=gap_margin)
+        return commands
+
+    gap_projector = None
+    if gap_labels:
+        gap_projector = _mpc_gap_projector if gap_policy == "mpc" else _hold_gap_projector
     target_projector = project if args.projected_target_action else None
     actor_projector = project if args.projected_actor_ste else None
     sampled_worlds = args.batch // 2 if args.mirror_replay else args.batch
@@ -215,10 +232,13 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     initial_counts = resume.get("outcome_counts", [int(resume["episodes"]), 0, 0, 0, 0]) if resume else [0] * 5
     totals = torch.tensor(initial_counts, dtype=torch.int64, device=device)
     start_updates = learner.updates
-    learner.anchor_start_update = start_updates
+    warmup_updates = getattr(args, "critic_warmup_updates", 0)
+    learner.critic_warmup_updates = start_updates + warmup_updates
+    learner.anchor_start_update = start_updates + warmup_updates
     if args.decisions <= start_decision:
         raise ValueError("Decision limit must exceed the saved decision count")
     losses = torch.zeros(2, device=device)
+    actor_updates_done = 0
     coordination_losses = torch.zeros((), device=device) if args.coordination_weight else None
     collision_losses = torch.zeros((), device=device) if args.collision_critic_weight else None
     collision_labels_seen = torch.zeros((), dtype=torch.long, device=device) if args.collision_critic_weight else None
@@ -232,6 +252,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     mixed_traffic = args.family == "full_mixture"
     outcomes_by_traffic = torch.zeros((len(MIXTURE_NAMES), len(initial_counts)), dtype=torch.long, device=device)
     unprotected = None
+    step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
+    step_projection_rng = None
     if args.unprotected_rollout_fraction:
         projection_rng = torch.Generator(device=device).manual_seed(args.seed + 19)
         first = torch.ones(graph[-1].shape[0], dtype=torch.bool, device=device)
@@ -239,8 +261,12 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         unprotected_steps = torch.zeros((), dtype=torch.long, device=device)
         unprotected_outcomes = torch.zeros_like(totals)
         protection_events = torch.zeros((2, len(REPLAY_EVENTS)), dtype=torch.long, device=device)
+    elif step_unprotected_fraction > 0:
+        step_projection_rng = torch.Generator(device=device).manual_seed(args.seed + 19)
+        unprotected_steps = torch.zeros((), dtype=torch.long, device=device)
     explored = 0
     schedule_start = start_updates if args.update_schedule_from_resume else 0
+    base_actor_lr = args.learning_rate if getattr(args, "actor_learning_rate", None) is None else args.actor_learning_rate
     monitor_interval = getattr(args, "monitor_every_episodes", 0)
     next_episode_check = initial_counts[0] + monitor_interval
     stopped_by_monitor = False
@@ -250,14 +276,19 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     last = begin
 
     def learn(decision):
+        nonlocal actor_updates_done
         if replay.size >= args.batch and decision - start_decision >= args.warmup:
             for _ in range(args.updates):
                 if args.cosine_updates:
-                    fraction = min((learner.updates - schedule_start) / args.cosine_updates, 1.0)
-                    rate = args.learning_rate * (0.1 + 0.9 * (1 + cos(pi * fraction)) / 2)
-                    for optimizer in (learner.actor_optimizer, learner.critic_optimizer):
-                        optimizer.param_groups[0]["lr"] = rate
-                batch, actor_batch = replay.sample_for_learning(sampled_worlds, update_actor=learner.updates % 2 == 1)
+                    critic_frac = min(max(0, learner.updates - schedule_start) / args.cosine_updates, 1.0)
+                    critic_scale = 0.1 + 0.9 * (1 + cos(pi * critic_frac)) / 2
+                    learner.critic_optimizer.param_groups[0]["lr"] = args.learning_rate * critic_scale
+                    actor_span = max(1, args.cosine_updates - warmup_updates)
+                    actor_frac = min(max(0, learner.updates - (schedule_start + warmup_updates)) / actor_span, 1.0)
+                    actor_scale = 0.1 + 0.9 * (1 + cos(pi * actor_frac)) / 2
+                    learner.actor_optimizer.param_groups[0]["lr"] = base_actor_lr * actor_scale
+                will_update_actor = (learner.updates + 1 > learner.critic_warmup_updates) and (learner.updates % 2 == 1)
+                batch, actor_batch = replay.sample_for_learning(sampled_worlds, update_actor=will_update_actor)
                 if args.mirror_replay:
                     batch = mirror_replay_batch(batch)
                     if actor_batch is not None:
@@ -273,7 +304,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     counts = torch.nn.functional.one_hot(indices, num_classes=sampled_topology.numel()).sum(dim=0)
                     sampled_topology.add_(counts.reshape_as(sampled_topology))
                 critic, actor = learner.update(batch, actor_batch=actor_batch, target_projector=target_projector,
-                                              actor_projector=actor_projector)
+                                               actor_projector=actor_projector, gap_projector=gap_projector)
                 losses[0] += critic
                 if collision_losses is not None:
                     collision_losses.add_(learner.last_collision_loss)
@@ -281,6 +312,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 if observed_collision_labels_seen is not None:
                     observed_collision_labels_seen.add_(batch.observed_collision.sum())
                 if actor is not None:
+                    actor_updates_done += 1
                     losses[1] += actor
                     if coordination_losses is not None:
                         coordination_losses.add_(learner.last_coordination_loss)
@@ -289,10 +321,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                         actor_events.add_(torch.nn.functional.one_hot(actor_sample.events,
                                                                       num_classes=len(REPLAY_EVENTS)).sum(dim=0))
 
-    period = getattr(args, "admm_communication_period", None)
-    gap_policy = getattr(args, "admm_gap_policy", "hold")
-    interval = max(1, int(round(period / args.control_dt))) if period is not None else 1
-    use_corridor_recovery = args.cross_track_observation and args.admm_k and gap_policy == "mpc" and interval > 1
+    use_corridor_recovery = (bool(getattr(args, "mpc_corridor_recovery", False))
+                             and args.cross_track_observation and args.admm_k and gap_policy == "mpc" and interval > 1)
     previous_cross_track = None
 
     for decision in range(start_decision + 1, args.decisions + 1):
@@ -308,22 +338,30 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         physical = environment.physical
         executed = action[..., 4:]
         feasible = torch.zeros_like(graph[-1])
+        safety_override = torch.zeros_like(graph[-1])
         scheduled = bool(args.admm_k) and ((decision - 1) % interval == 0)
         if scheduled:
             executed, feasible = project(action, physical, graph[2], graph[3], consensus)
+            safety_override = graph[-1]
         elif args.admm_k and gap_policy == "hold":
             executed = torch.zeros_like(executed)
         elif args.admm_k and gap_policy == "mpc":
-            margin = getattr(args, "batched_layer_margin", 0.0) or 6.0
             route_heading = (corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
                              if use_corridor_recovery else None)
-            executed, _, planned = plan_gap_maneuver(
-                physical, graph[3], executed, margin=margin, route_heading=route_heading,
+            executed, _, _, in_conflict = plan_gap_maneuver(
+                physical, graph[3], executed, margin=gap_margin, route_heading=route_heading,
+                return_conflict_mask=True,
             )
-            feasible = graph[3] & (planned == 0).unsqueeze(-1)
+            safety_override = graph[-1] & in_conflict
+        step_raw = None
         if unprotected is not None:
-            executed = torch.where(unprotected[:, None, None], action[..., 4:], executed)
-            feasible = feasible & ~unprotected.unsqueeze(-1)
+            step_raw = unprotected
+        elif step_projection_rng is not None:
+            step_raw = torch.rand(graph[-1].shape[0], device=device, generator=step_projection_rng) < step_unprotected_fraction
+        if step_raw is not None:
+            executed = torch.where(step_raw[:, None, None], action[..., 4:], executed)
+            feasible = feasible & ~step_raw.unsqueeze(-1)
+            safety_override = safety_override & ~step_raw.unsqueeze(-1)
         if args.overlap_native:
             environment.start_step(executed)
             learn(decision)
@@ -331,8 +369,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         else:
             future, reward, done, info = environment.step(executed)
         correction = (executed - action[..., 4:]).square().sum(dim=-1)
-        interventions += ((correction > 1e-5) & graph[-1]).sum()
-        reward = reward.float() - 0.05 * correction * graph[-1]
+        interventions += ((correction > 1e-5) & safety_override).sum()
+        reward = reward.float() - 0.05 * correction * safety_override
         terminal = ~future[-1] | done.unsqueeze(-1)
         if exploration is not None:
             exploration.end(terminal)
@@ -343,7 +381,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                                   dense=args.dense_risk, overlap=args.overlap_risk).masked_fill(terminal, 0.0)
             reward = reward - args.lookahead_weight * risk
             accumulated_risk += risk.sum()
-        learned_projection = graph[-1] & feasible & (correction > 1e-4)
+        learned_projection = graph[-1] & feasible & (correction > 1e-4) if scheduled else torch.zeros_like(graph[-1])
         category = info.get("category")
         if category is None:
             category = torch.zeros_like(done, dtype=torch.long)
@@ -351,12 +389,19 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             reward = reward - args.cross_track_weight * _cross_track_penalty(graph, future, terminal, category)
         events = torch.where(info["collisions"] > 0, 2, (info["arrivals"] > 0).long())
         replay_action = encode_executed_action(action, executed) if args.executed_action_critic else action
+        gap_phase = None
+        if gap_labels:
+            current_is_gap = not scheduled
+            next_is_gap = decision % interval != 0
+            gap_phase = torch.tensor([[current_is_gap, next_is_gap]], dtype=torch.bool,
+                                     device=device).expand(action.shape[0], 2)
         transition = Rollout(graph, replay_action, reward, future, terminal, executed, learned_projection,
                              physical, category, events,
                              info["collision_aircraft"] if args.collision_critic_weight else None,
                              route_count=info["route_count"] if args.stratified_replay else None,
                              unprotected=unprotected,
-                             next_physical=environment.physical if args.projected_target_action else None)
+                             next_physical=environment.physical if args.projected_target_action else None,
+                             gap_phase=gap_phase)
         if horizon is not None:
             transition = horizon.append(transition)
         if transition is not None and return_window is not None:
@@ -377,6 +422,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             unprotected_steps += unprotected.sum()
             unprotected_outcomes += (outcomes * unprotected.unsqueeze(-1)).sum(dim=0)
             unprotected = _unprotected_worlds(unprotected, done, args.unprotected_rollout_fraction, projection_rng)
+        elif step_raw is not None:
+            unprotected_steps += step_raw.sum()
         if mixed_traffic:
             membership = torch.nn.functional.one_hot(category, num_classes=len(MIXTURE_NAMES))
             outcomes_by_traffic += (membership.unsqueeze(-1) * outcomes.unsqueeze(-2)).sum(dim=0)
@@ -406,9 +453,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 "replay_samples_per_second": args.batch * session_updates / elapsed,
                 "peak_torch_mib": torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else None,
                 "critic_loss": float(losses[0]) / max(session_updates, 1),
-                "actor_loss": float(losses[1]) / max(learner.updates // 2 - start_updates // 2, 1),
+                "actor_loss": float(losses[1]) / max(actor_updates_done, 1),
                 "interval_seconds": perf_counter() - last,
                 "learning_rate": learner.actor_optimizer.param_groups[0]["lr"],
+                "critic_learning_rate": learner.critic_optimizer.param_groups[0]["lr"],
                 "update_schedule_start": schedule_start,
                 "lookahead_risk_per_airspace_step": float(accumulated_risk) / explored,
             }
@@ -417,8 +465,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 result["resume_updates"] = start_updates
                 result["previous_outcomes_available"] = "outcome_counts" in resume
             if coordination_losses is not None:
-                actor_updates = learner.updates // 2 - start_updates // 2
-                result["coordination_loss"] = float(coordination_losses) / max(actor_updates, 1)
+                result["coordination_loss"] = float(coordination_losses) / max(actor_updates_done, 1)
             if args.anchor:
                 result["anchor_weight"] = learner.current_anchor_weight
             if collision_losses is not None:
@@ -440,6 +487,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     name: dict(zip(REPLAY_EVENTS, counts, strict=True))
                     for name, counts in zip(("protected", "unprotected"), protection_events.tolist(), strict=True)
                 }
+            elif step_projection_rng is not None:
+                result["unprotected_airspace_steps"] = int(unprotected_steps)
             if mixed_traffic and hasattr(environment, "traffic_draws"):
                 result["traffic_draws"] = dict(zip(MIXTURE_NAMES, environment.traffic_draws.tolist(), strict=True))
                 fields = ("episodes", "arrivals", "collisions", "exits", "timeouts")
@@ -540,8 +589,23 @@ def train(args, *, monitor=None):
             raise ValueError("ADMM communication period requires ADMM projection")
     if not 0 <= args.unprotected_rollout_fraction <= 1:
         raise ValueError("Unprotected rollout fraction must be between zero and one")
-    if args.unprotected_rollout_fraction and (not args.admm_k or not args.executed_action_critic):
+    step_unprotected = getattr(args, "unprotected_step_fraction", 0.0)
+    if not isfinite(step_unprotected) or not 0 <= step_unprotected <= 1:
+        raise ValueError("Unprotected step fraction must be between zero and one")
+    if args.unprotected_rollout_fraction and step_unprotected:
+        raise ValueError("Choose either episode-level or per-step unprotected sampling")
+    if (args.unprotected_rollout_fraction or step_unprotected) and (not args.admm_k or not args.executed_action_critic):
         raise ValueError("Mixed projection sampling requires ADMM and execution-aligned critic actions")
+    actor_lr = getattr(args, "actor_learning_rate", None)
+    if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
+        raise ValueError("Actor learning rate must be positive and finite")
+    if getattr(args, "critic_warmup_updates", 0) < 0:
+        raise ValueError("Critic warmup updates must be nonnegative")
+    raw_q_weight = getattr(args, "raw_q_weight", 0.0)
+    if not isfinite(raw_q_weight) or not 0 <= raw_q_weight <= 1:
+        raise ValueError("Raw Q weight must be between zero and one")
+    if getattr(args, "anchor_decay_updates", 2000) < 0:
+        raise ValueError("Anchor decay updates must be nonnegative")
     if (args.projected_target_action or args.projected_actor_ste) and (not args.admm_k or not args.executed_action_critic):
         raise ValueError("Projected critic evaluations require ADMM and execution-aligned critic actions")
     if not isfinite(args.collision_critic_weight) or args.collision_critic_weight < 0 or args.collision_critic_warmup < 0:
@@ -612,12 +676,16 @@ def train(args, *, monitor=None):
         raise ValueError("Anchor checkpoint and learner widths differ")
     learner = TD3(device=device, width=args.width, actor_state=source["actor"] if source else None,
                   equivariant_actor=args.equivariant_actor,
-                  learning_rate=args.learning_rate, raw_risk_weight=args.raw_risk_weight, dense_risk=args.dense_risk,
-                  overlap_risk=args.overlap_risk,
+                  learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
+                  critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
+                  raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
+                  dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
+                  anchor_all_active=getattr(args, "anchor_all_active", False),
+                  anchor_decay_updates=getattr(args, "anchor_decay_updates", 2000),
                   teacher_data=load_teacher_data(args.teacher_data, device, profile), teacher_weight=args.teacher_weight,
                   rollout_router_temperature=args.rollout_router_temperature,
                   collision_critic_weight=args.collision_critic_weight, collision_critic_warmup=args.collision_critic_warmup,
@@ -703,6 +771,10 @@ def build_parser():
     parser.add_argument("--resume", type=Path, help="Resume counters and optimizer with fresh simulator and replay")
     parser.add_argument("--anchor", type=Path)
     parser.add_argument("--anchor-weight", type=float, default=0.0)
+    parser.add_argument("--anchor-decay-updates", type=int, default=2000,
+                        help="Linearly decay anchor weight over this many updates (0 keeps it constant)")
+    parser.add_argument("--anchor-all-active", action="store_true",
+                        help="Apply reference anchor to all active aircraft including off-route yaw traffic")
     parser.add_argument("--head-on-anchor", action="store_true", help="Preserve the reference on head-on traffic")
     parser.add_argument("--anchor-families", choices=MIXTURE_NAMES, nargs="+", default=[],
                         help="Apply the reference loss only to the specified training traffic families")
@@ -730,6 +802,10 @@ def build_parser():
     parser.add_argument("--update-schedule-from-resume", action="store_true",
                         help="Start checkpoint intervals and cosine decay at the incoming update count")
     parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--actor-learning-rate", type=float, default=None,
+                        help="Optional separate learning rate for the actor optimizer")
+    parser.add_argument("--critic-warmup-updates", type=int, default=0,
+                        help="Update only the critics for this many learner steps before starting actor updates")
     parser.add_argument("--rollout-router-temperature", type=float, default=1.0,
                         help="Scale policy mode probabilities during exploration")
     parser.add_argument("--crossing-exploration-steps", type=int, default=1,
@@ -749,6 +825,8 @@ def build_parser():
     parser.add_argument("--admm-communication-period", type=float, default=None,
                         help="Run ADMM only on periodic ticks while applying the gap policy on intermediate ticks")
     parser.add_argument("--admm-gap-policy", choices=("hold", "mpc"), default="hold")
+    parser.add_argument("--mpc-corridor-recovery", action="store_true",
+                        help="Enable MPC boundary heading recovery during training gap ticks (off by default so actor learns turns)")
     parser.add_argument("--component-projection", action="store_true")
     parser.add_argument("--vertical-heading", action="store_true")
     parser.add_argument("--directional-heading", action="store_true")
@@ -771,6 +849,8 @@ def build_parser():
                         help="Pair each replay airspace with its left-right reflection")
     parser.add_argument("--unprotected-rollout-fraction", type=float, default=0.0,
                         help="Fraction of simulated episodes that execute only the learned policy's actions")
+    parser.add_argument("--unprotected-step-fraction", type=float, default=0.0,
+                        help="Per-decision probability of executing raw actions for one step without poisoning multi-step continuations")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")
     parser.add_argument("--timed-departures", action="store_true")
     parser.add_argument("--correlated-yaw", action="store_true",
@@ -785,6 +865,8 @@ def build_parser():
     parser.add_argument("--shaped-reward", action="store_true")
     parser.add_argument("--lookahead-weight", type=float, default=0.0)
     parser.add_argument("--raw-risk-weight", type=float, default=0.0)
+    parser.add_argument("--raw-q-weight", type=float, default=0.0,
+                        help="Weight on direct unprojected Q(s, a_raw) blended with projected-STE Q in the actor loss")
     parser.add_argument("--expected-mode-risk", action="store_true",
                         help="Average the actor's pair risk over both aircraft's action mode probabilities")
     parser.add_argument("--collision-critic-weight", type=float, default=0.0,

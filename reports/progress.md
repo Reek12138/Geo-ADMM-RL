@@ -2267,3 +2267,45 @@ Task 65 已在原 1 卡 PPU 开始运行，初始化使用冻结 15k 权重和 C
 四案 Q 原生变更飞机 2/4、全活动飞机 3/4，Plan B 匹配观测 2/4。Q 差为 crossing4-120-native=-0.35467911, crossing6-120-native=+0.13114929, crossing6-30-native=-3.7714691, crossing6-60-native=+1.1956329，报告 SHA-256 `6655b1bfa6ba9efedd8ab692582c1c6fe2abf132be5adb1a7cb95292eadaa471`。
 镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `31c866d4646d3dd36c82aa8cd75de9b9fe5e643f95b631710625dac806e8bede`。三个热启动头 L2 权重差为 consensus=1.252249118, altitude_consensus=1.771196032, willingness=0.3249069103。双开发与诊断综合晋升为 未通过。
 
+
+审核 Task 65 的实际动作口径。采样在 12 s 通信周期交替使用 ADMM 和空窗 MPC；受保护回放的 Bellman 目标与 Actor STE 仍统一调用标准 ADMM 投影，回放没有保存控制相位。无保护样本的两处计算均采用原始动作。同一批 256 原生冻结状态、同一 15k 权重和 Actor 提议下，两种控制器在 **1,009/2,477（40.73%）** 个活动机动作、197/256 个空域给出不同指令。按分量计，调速差异 928、分层 229、航向 38。SHA-256 `8a65ae8cf9dc828bc8f97a4c0b47d71df9381a4c7ac3d8e36c9ea8f12b98bf8e`。[固定状态上的通信相位对照](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate3/v2-initial-observation-q-audit.2F63q4/cadence-treatment-15k.json)
+
+##### Step 3 Task 65 15,000 更新里程碑
+
+配置累计至 1,523 决策、3,267 轮、9.3371 updates/s、7321.00 轮/h，Torch 峰值 3222.5 MiB。训练活动区间 PPU 利用率均值 78.53%（161 个样本）。断点 SHA-256 为 `3115a82bb4dec8b47c03ac9f1dc168fe00090c9f240d826179e06baf9891946f`，里程碑摘要 SHA-256 为 `3fec245b87d466e73348f6af70d93a99f9c29cba390fe238dd5749beef77ea1c`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-joint-admm-mpc-20k.2MDSXG/milestone-15000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 356／2／2 | 200／126／34 | 232/360 | 0 | `a8eae4d2913c4e28df034aa3a9bfb755e73d098c2da0a99acf717de5c1f1614e` |
+| 75121–75125 | 340／14／3 | 217／97／46 | 216/360 | 0 | `228545102fe7e4df738906151eb95677609d4bf2cf15bed1187e584cd383d71d` |
+
+四案 Q 原生变更飞机 3/4、全活动飞机 2/4，Plan B 匹配观测 3/4。Q 差为 crossing4-120-native=+0.78572083, crossing6-120-native=+0.55828857, crossing6-30-native=-2.3415451, crossing6-60-native=+0.34355164，报告 SHA-256 `618fda8f9a10e385ce19032f9e3a52b71f53287f571905f60776ac1aaf6df823`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `3ab710f1d37501d2fb5db0708d0a44601b15e877c223084d9e8e71641cf22e98`。三个热启动头 L2 权重差为 consensus=1.233549619, altitude_consensus=2.024103581, willingness=0.3393329712。双开发与诊断综合晋升为 未通过。
+
+
+##### Step 3 Task 65 20,000 更新里程碑
+
+配置累计至 2,023 决策、4,461 轮、9.3446 updates/s、7503.57 轮/h，Torch 峰值 3222.5 MiB。训练活动区间 PPU 利用率均值 79.11%（215 个样本）。断点 SHA-256 为 `6a7a418784a8fee236afacad8f4a5304484f845bf4408a344cd351b9b0789b47`，里程碑摘要 SHA-256 为 `645e4202e507a3e980386d01130175c96c42d71af64bf230a64850a404da9115`。[里程碑摘要](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-joint-admm-mpc-20k.2MDSXG/milestone-20000/summary.json)
+
+| 双开发面板 | 开投影到达／碰撞／越界 | 关投影到达／碰撞／越界 | 冻结 v1 关投影到达 | 预测接触违例 | 报告 SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 61231–61235 | 343／14／3 | 216／106／38 | 232/360 | 0 | `2c86f3a5e6a0edac31fc50c9ca3ea3c6d8ab9ec5f28e8700ecec9d347d36fbc5` |
+| 75121–75125 | 344／14／2 | 211／104／45 | 216/360 | 0 | `06e2fc0a9b3452c177593db603aec7edfa5068f2558c424272304d8a8d6ffea6` |
+
+四案 Q 原生变更飞机 3/4、全活动飞机 3/4，Plan B 匹配观测 3/4。Q 差为 crossing4-120-native=+0.68414688, crossing6-120-native=+0.58874512, crossing6-30-native=-2.051506, crossing6-60-native=+1.525528，报告 SHA-256 `cccb75b5ce31f1b908a00052092daa4474c820e862cb09cc2a8f4ea2fdc4e095`。
+镜像在 256 个冻结状态的最大误差为 0，报告 SHA-256 `648db3467f5eb1dd8e49c1a0df42b4b6ce47fd4717c68fac86cf7018a990426c`。三个热启动头 L2 权重差为 consensus=1.264000123, altitude_consensus=2.080176557, willingness=0.3416421573。双开发与诊断综合晋升为 未通过。
+
+
+##### Step 3 Task 65 完成与晋升判定
+
+Task 65 退出码 0，Plan B 在原单卡跑足 **20,000 次更新、4,461 轮**。已逐个复核四个断点、八份双臂原生开发报告及全部四案和镜像报告的 SHA-256。四个断点的三个 ADMM 热启动头均有非零权重变化，256 状态最大镜像误差均为 0。四案 Q 分别为 **3/4、2/4、3/4、3/4**。四个断点均未同时通过开投影 ≥98%、关投影 ≥78% 的双开发和四案 Q 门槛，未产生晋升 checkpoint。v2 的正式种子仍保持封存。
+
+最终 Stage 1 摘要 SHA-256 `875f2fc75b8b4a61aff8874e16f0b236225d3050cb6c1ffb293d0d5d737a2755`，20k checkpoint SHA-256 `6a7a418784a8fee236afacad8f4a5304484f845bf4408a344cd351b9b0789b47`。无投影最高到达数为 61231 面板 216/360、75121 面板 217/360，均低于零更新观测迁移的 265/360 与 251/360。10k 和 15k 的 75121 开投影各有 3 架未决。全部新产物在 CPFS 独立目录，原生评估使用既有导航缓存。[最终 Stage 1 审计](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-joint-admm-mpc-20k.2MDSXG/stage1-summary.json)
+
+##### Phase 1 控制相位回放对照
+
+Task 65 终审后，沿用已验收的零通信控制器，把当前控制相位、航向修正与多步窗口末端的相位和修正分别写入回放。Actor STE 使用当前相位，Bellman 目标使用后继相位。无保护轨迹直接沿用原始动作，镜像只对航向修正反号。工作树完整回归 **80 passed**（22.05 s）。
+
+成对 CPU 冒烟两臂各完成 12 更新，在首个更新前的采样记录一致，新分派处理了 100 个 ADMM 和 44 个 MPC 空域样本。摘要 SHA-256 `c30fcaec21a7c820bb99478657ac58c917ffb3a4564758a5cc7c746c6f3a5beb`。256 个同冻结输入（128 ADMM、128 MPC）上，新分派与对应独立控制器的指令误差为 0，报告 SHA-256 `74140df7f4c71c0f2a7db4041841076fc211fc17b2f766270ebb0fa0f4d5923c`。[CPU 成对冒烟](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-smoke.0024L9/summary.json) · [冻结指令一致性](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/replay-dispatch-parity.json)
+
+Task 66 已在原单卡开始 20k 对照，从 Task 65 同一 15k 权重与 Critic 初始化。实际配置差异只包含新输出目录和 `cadence_aware_replay=true`，学习预算、种子以及双原生开发门控一致。实际配置 SHA-256 `432537b27d82a3cf5b75459be53f9e015231e395e359f257d7eae50488bd824f`，输入清单 `e838d195eb90679d775c7b613d12b40e3a706109a8fddbd4bc587ea0611f5d6d`。首条日志 270 更新、7.2848 updates/s。[Task 66 配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish/training/config.json) · [对照目录](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2-cadence-replay-20k.y2Jish)

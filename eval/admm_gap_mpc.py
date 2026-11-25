@@ -98,7 +98,7 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
     return (error / radians(5.0)).clamp(-1.0, 1.0).masked_fill(~recover, 0.0)
 
 
-def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None):
+def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None, return_conflict_mask=False):
     """Choose a decentralized gap-tick action from passive ADS-B tracks alone.
 
     Each aircraft relies exclusively on locally sensed tracks (no inter-aircraft
@@ -199,4 +199,6 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     final_contacts, _, _ = _predicted_clearance(final_forecast, true_vs, final_forecast, true_vs, active, margin=0.0)
     hold_count = baseline_raw.sum(dim=(-1, -2, -3)) // 2
     planned_count = final_contacts.sum(dim=(-1, -2, -3)) // 2
+    if return_conflict_mask:
+        return commands, hold_count, planned_count, in_conflict & active
     return commands, hold_count, planned_count

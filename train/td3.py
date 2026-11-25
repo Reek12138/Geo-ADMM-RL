@@ -34,33 +34,58 @@ class Rollout:
     collision_return: torch.Tensor | None = None
     unprotected: torch.Tensor | None = None
     next_physical: tuple | None = None
+    gap_phase: torch.Tensor | None = None
 
     def tensors(self):
         events = self.events if self.events is not None else torch.zeros_like(self.category)
-        labels = tuple(label for label in (self.unprotected, self.collision_aircraft, self.observed_collision,
-                                           self.collision_return, self.route_count)
+        labels = tuple(label for label in (self.unprotected, self.gap_phase, self.collision_aircraft,
+                                           self.observed_collision, self.collision_return, self.route_count)
                        if label is not None)
         return (*self.graph, self.action, self.reward, *self.next_graph, self.terminal, self.teacher,
                 self.teacher_mask, *self.physical, *(self.next_physical or ()), *labels, self.category, events)
 
     @classmethod
     def from_tensors(cls, tensors, *, collision_labels=False, observed_collision_labels=False, route_counts=False,
-                     collision_returns=False, protection_labels=False, successor_geometry=False):
-        collision_index = -2 - sum((collision_labels, observed_collision_labels, route_counts, collision_returns))
-        physical_end = collision_index - int(protection_labels)
-        collision_aircraft = tensors[collision_index] if collision_labels else None
-        observed = tensors[collision_index + int(collision_labels)] if observed_collision_labels else None
-        routes = tensors[-3] if route_counts else None
-        collision_return = tensors[-3 - int(route_counts)] if collision_returns else None
-        unprotected = tensors[physical_end] if protection_labels else None
-        physical = tensors[13:physical_end]
+                     collision_returns=False, protection_labels=False, successor_geometry=False, gap_labels=False):
+        cursor = len(tensors) - 2
+        if route_counts:
+            cursor -= 1
+            routes = tensors[cursor]
+        else:
+            routes = None
+        if collision_returns:
+            cursor -= 1
+            collision_return = tensors[cursor]
+        else:
+            collision_return = None
+        if observed_collision_labels:
+            cursor -= 1
+            observed = tensors[cursor]
+        else:
+            observed = None
+        if collision_labels:
+            cursor -= 1
+            collision_aircraft = tensors[cursor]
+        else:
+            collision_aircraft = None
+        if gap_labels:
+            cursor -= 1
+            gap_phase = tensors[cursor]
+        else:
+            gap_phase = None
+        if protection_labels:
+            cursor -= 1
+            unprotected = tensors[cursor]
+        else:
+            unprotected = None
+        physical = tensors[13:cursor]
         next_physical = None
         if successor_geometry:
             middle = len(physical) // 2
             physical, next_physical = physical[:middle], physical[middle:]
         return cls(tensors[:4], tensors[4], tensors[5], tensors[6:10], tensors[10], tensors[11], tensors[12],
                    physical, tensors[-2], tensors[-1], collision_aircraft, observed, routes,
-                   collision_return, unprotected, next_physical)
+                   collision_return, unprotected, next_physical, gap_phase)
 
 
 def mirror_replay_batch(batch):
@@ -91,6 +116,7 @@ def mirror_replay_batch(batch):
         category=pair(batch.category), events=pair(batch.events), collision_aircraft=pair(batch.collision_aircraft),
         observed_collision=pair(batch.observed_collision), route_count=pair(batch.route_count),
         collision_return=pair(batch.collision_return), unprotected=pair(batch.unprotected),
+        gap_phase=pair(batch.gap_phase),
     )
 
 
@@ -157,8 +183,10 @@ class MultiStepReturns:
                 collision = torch.where(item.collision_aircraft, 1.0,
                                         self.discount * torch.where(keep, collision, 0.0))
         last = self.pending[-1]
+        gap_phase = (torch.stack((first.gap_phase[:, 0], last.gap_phase[:, 1]), dim=-1)
+                     if first.gap_phase is not None and last.gap_phase is not None else first.gap_phase)
         return replace(first, reward=reward, terminal=terminal, next_graph=last.next_graph,
-                       collision_return=collision, next_physical=last.next_physical)
+                       collision_return=collision, next_physical=last.next_physical, gap_phase=gap_phase)
 
 
 class DeviceReplay:
@@ -166,7 +194,7 @@ class DeviceReplay:
 
     def __init__(self, capacity, device, seed, *, stratified=False, terminal_replay=False, collision_labels=False,
                  observed_collision_labels=False, route_counts=False, topology_replay=False, collision_returns=False,
-                 protection_labels=False, successor_geometry=False):
+                 protection_labels=False, successor_geometry=False, gap_labels=False):
         if capacity <= 0:
             raise ValueError("Replay capacity must be positive")
         if terminal_replay and not stratified:
@@ -188,6 +216,7 @@ class DeviceReplay:
         self.collision_returns = collision_returns
         self.protection_labels = protection_labels
         self.successor_geometry = successor_geometry
+        self.gap_labels = gap_labels
         self.route_counts = route_counts or topology_replay
         self.topology_replay = topology_replay
         if topology_replay:
@@ -207,6 +236,8 @@ class DeviceReplay:
             raise ValueError("Replay discounted collision targets did not match the rollout")
         if self.protection_labels != (rollout.unprotected is not None):
             raise ValueError("Replay protection labels did not match the rollout")
+        if self.gap_labels != (rollout.gap_phase is not None):
+            raise ValueError("Replay communication gap labels did not match the rollout")
         if self.successor_geometry != (rollout.next_physical is not None):
             raise ValueError("Replay successor geometry did not match the rollout")
         if self.successor_geometry and len(rollout.next_physical) != len(rollout.physical):
@@ -262,7 +293,8 @@ class DeviceReplay:
                                     observed_collision_labels=self.observed_collision_labels,
                                     route_counts=self.route_counts, collision_returns=self.collision_returns,
                                     protection_labels=self.protection_labels,
-                                    successor_geometry=self.successor_geometry)
+                                    successor_geometry=self.successor_geometry,
+                                    gap_labels=self.gap_labels)
 
     def sample(self, count):
         return self._take(self._indices(count))
@@ -342,9 +374,25 @@ def encode_executed_action(proposal, commands):
 
 
 @torch.no_grad()
-def project_critic_action(projector, policy, proposal, graph, physical, unprotected):
+def project_critic_action(projector, policy, proposal, graph, physical, unprotected, *,
+                          gap_projector=None, is_gap=None):
     consensus = policy.consensus_inputs
-    commands, _ = projector(proposal, physical, graph[2], graph[-1], consensus)
+    if gap_projector is None or is_gap is None or not is_gap.any():
+        commands, _ = projector(proposal, physical, graph[2], graph[-1], consensus)
+    elif is_gap.all():
+        commands = gap_projector(proposal, physical, graph[2], graph[-1])
+    else:
+        commands = torch.empty_like(proposal[..., 4:])
+        admm_idx = (~is_gap).nonzero(as_tuple=True)[0]
+        gap_idx = is_gap.nonzero(as_tuple=True)[0]
+        commands[admm_idx], _ = projector(
+            proposal[admm_idx], tuple(x[admm_idx] for x in physical),
+            graph[2][admm_idx], graph[-1][admm_idx], tuple(x[admm_idx] for x in consensus),
+        )
+        commands[gap_idx] = gap_projector(
+            proposal[gap_idx], tuple(x[gap_idx] for x in physical),
+            graph[2][gap_idx], graph[-1][gap_idx],
+        )
     if unprotected is not None:
         commands = torch.where(unprotected[:, None, None], proposal[..., 4:], commands)
     return encode_executed_action(proposal, commands)
@@ -430,8 +478,10 @@ def load_teacher_data(paths, device, profile=None):
     return tuple(datasets)
 
 
-def _anchored_aircraft(graph):
+def _anchored_aircraft(graph, *, include_off_route=False):
     node, _, adjacency, active = graph
+    if include_off_route:
+        return active
     return active & (adjacency.any(dim=-1) | (node[..., 8] > 0.5))
 
 
@@ -440,8 +490,8 @@ def _routing_divergence(policy, reference):
                     reduction="none").sum(dim=-1)
 
 
-def _anchor_loss(policy, reference, graph, airspaces=None):
-    preserve = _anchored_aircraft(graph)
+def _anchor_loss(policy, reference, graph, airspaces=None, *, include_off_route=False):
+    preserve = _anchored_aircraft(graph, include_off_route=include_off_route)
     if airspaces is not None:
         preserve = preserve & airspaces.unsqueeze(-1)
     divergence = _routing_divergence(policy, reference)
@@ -458,14 +508,16 @@ class TD3:
                  safe_navigation_weight=0.0, teacher_data=(), teacher_weight=0.0, rollout_router_temperature=1.0,
                  collision_critic_weight=0.0, collision_critic_warmup=600, expected_mode_risk_loss=False,
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
-                 coordination_margin=0.0, anchor_categories=(), equivariant_actor=False):
+                 coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
+                 critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
         self.critic = TwinCritic(width=width, action_features=7).to(device)
         self.target_actor = deepcopy(self.actor).eval().requires_grad_(False)
         self.target_critic = deepcopy(self.critic).eval().requires_grad_(False)
-        self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), lr=learning_rate)
+        actor_lr = learning_rate if actor_learning_rate is None else actor_learning_rate
+        self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), lr=actor_lr)
         self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), lr=learning_rate)
         self.collision_critic_weight = collision_critic_weight
         self.collision_critic_warmup = collision_critic_warmup
@@ -490,9 +542,13 @@ class TD3:
         self.anchor = None
         self.anchor_weight = anchor_weight
         self.anchor_start_update = 0
+        self.anchor_all_active = anchor_all_active
+        self.anchor_decay_updates = anchor_decay_updates
         selected_categories = (1,) if head_on_anchor else anchor_categories
         self.anchor_categories = torch.tensor(selected_categories, device=device) if selected_categories else None
         self.raw_risk_weight = raw_risk_weight
+        self.raw_q_weight = raw_q_weight
+        self.critic_warmup_updates = critic_warmup_updates
         self.expected_mode_risk_loss = expected_mode_risk_loss
         self.dense_risk = dense_risk
         self.overlap_risk = overlap_risk
@@ -537,17 +593,21 @@ class TD3:
 
     @property
     def current_anchor_weight(self):
-        fraction = (self.updates - self.anchor_start_update) / 2000
+        if self.anchor_decay_updates <= 0:
+            return self.anchor_weight
+        fraction = max(0, self.updates - self.anchor_start_update) / self.anchor_decay_updates
         return self.anchor_weight * max(0., 1. - fraction)
 
-    def update(self, batch, *, actor_batch=None, target_projector=None, actor_projector=None):
+    def update(self, batch, *, actor_batch=None, target_projector=None, actor_projector=None, gap_projector=None):
         active = batch.graph[-1]
         with torch.no_grad():
             next_policy = self.target_actor(*batch.next_graph)
             next_action = encode_action(next_policy, 0.1)
             if target_projector is not None:
+                next_gap = None if batch.gap_phase is None else batch.gap_phase[:, 1]
                 next_action = project_critic_action(target_projector, next_policy, next_action, batch.next_graph,
-                                                    batch.next_physical, batch.unprotected)
+                                                    batch.next_physical, batch.unprotected,
+                                                    gap_projector=gap_projector, is_gap=next_gap)
             bootstrap = batch.next_graph[-1] & ~batch.terminal
             if self.collision_heads is None or self.collision_critic_target == "observed":
                 q1, q2 = self.target_critic(*batch.next_graph, next_action)
@@ -588,7 +648,8 @@ class TD3:
         self.updates += 1
 
         actor_loss = None
-        if self.updates % 2 == 0:
+        update_actor = self.updates > self.critic_warmup_updates and self.updates % 2 == 0
+        if update_actor:
             if actor_batch is not None:
                 batch = actor_batch
                 active = batch.graph[-1]
@@ -602,13 +663,21 @@ class TD3:
                 action = encode_action(policy)
                 critic_action = action
                 if actor_projector is not None:
+                    current_gap = None if batch.gap_phase is None else batch.gap_phase[:, 0]
                     executed = project_critic_action(actor_projector, policy, action, batch.graph, batch.physical,
-                                                     batch.unprotected)
+                                                     batch.unprotected, gap_projector=gap_projector,
+                                                     is_gap=current_gap)
                     critic_action = projected_action_ste(action, executed)
                 objective = self.critic.first(*batch.graph, critic_action, risk_head=collision_head)
                 if collision_head is not None:
                     value, logits = objective
                     objective = value - self.collision_critic_weight * logits.sigmoid()
+                if self.raw_q_weight and actor_projector is not None:
+                    raw_objective = self.critic.first(*batch.graph, action, risk_head=collision_head)
+                    if collision_head is not None:
+                        raw_value, raw_logits = raw_objective
+                        raw_objective = raw_value - self.collision_critic_weight * raw_logits.sigmoid()
+                    objective = (1.0 - self.raw_q_weight) * objective + self.raw_q_weight * raw_objective
                 actor_loss = -_active_mean(objective, active)
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
@@ -648,8 +717,9 @@ class TD3:
                     anchor_airspaces = None
                     if self.anchor_categories is not None:
                         anchor_airspaces = (batch.category.unsqueeze(-1) == self.anchor_categories).any(dim=-1)
+                    anchor_kwargs = {"include_off_route": True} if self.anchor_all_active else {}
                     actor_loss = actor_loss + anchor_weight * _anchor_loss(
-                        policy, reference, batch.graph, anchor_airspaces,
+                        policy, reference, batch.graph, anchor_airspaces, **anchor_kwargs,
                     )
                 self.actor_optimizer.zero_grad(set_to_none=True)
                 actor_loss.backward()
@@ -659,8 +729,11 @@ class TD3:
                 self.critic.first.requires_grad_(True)
                 if collision_head is not None:
                     collision_head.requires_grad_(True)
+        if self.updates % 2 == 0:
             with torch.no_grad():
-                targets = [(self.target_actor, self.actor), (self.target_critic, self.critic)]
+                targets = [(self.target_critic, self.critic)]
+                if update_actor:
+                    targets.insert(0, (self.target_actor, self.actor))
                 if self.collision_heads is not None:
                     targets.append((self.target_collision_heads, self.collision_heads))
                 for target_network, network in targets:
