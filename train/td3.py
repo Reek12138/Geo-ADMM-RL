@@ -452,7 +452,7 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
     return loss
 
 
-def _projection_loss(policy, teacher, teacher_mask):
+def _projection_loss(policy, teacher, teacher_mask, *, balanced=False):
     magnitude = teacher.abs() * teacher.new_tensor([1.0, 3.0, 1.0])
     axis = magnitude.argmax(dim=-1, keepdim=True)
     choice = torch.where(magnitude.amax(dim=-1) > 0.01, axis.squeeze(-1) + 1, 0)
@@ -461,7 +461,21 @@ def _projection_loss(policy, teacher, teacher_mask):
     predicted = control.gather(-1, axis).squeeze(-1)
     target = teacher.gather(-1, axis).squeeze(-1)
     deviation = F.smooth_l1_loss(predicted, target, reduction="none")
-    return _active_mean(route, teacher_mask) + _active_mean(deviation, teacher_mask & (choice > 0))
+    if not balanced:
+        return _active_mean(route, teacher_mask) + _active_mean(deviation, teacher_mask & (choice > 0))
+    mask_f = teacher_mask.to(route.dtype)
+    cls_oh = F.one_hot(choice, num_classes=4).to(route.dtype) * mask_f.unsqueeze(-1)
+    reduce_dims = tuple(range(cls_oh.ndim - 1))
+    cls_counts = cls_oh.sum(dim=reduce_dims)
+    cls_present = (cls_counts > 0).to(route.dtype)
+    route_per_cls = (route.unsqueeze(-1) * cls_oh).sum(dim=reduce_dims) / cls_counts.clamp_min(1.0)
+    route_loss = (route_per_cls * cls_present).sum() / cls_present.sum().clamp_min(1.0)
+    dev_oh = cls_oh[..., 1:]
+    dev_counts = cls_counts[1:]
+    dev_present = cls_present[1:]
+    dev_per_cls = (deviation.unsqueeze(-1) * dev_oh).sum(dim=reduce_dims) / dev_counts.clamp_min(1.0)
+    dev_loss = (dev_per_cls * dev_present).sum() / dev_present.sum().clamp_min(1.0)
+    return route_loss + dev_loss
 
 
 def _teacher_loss(policy, commands, eligible):
@@ -527,7 +541,8 @@ class TD3:
                  coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
                  condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
-                 safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0):
+                 safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0,
+                 balanced_projection_loss=False, actor_dense_risk=None, actor_overlap_risk=None):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
@@ -578,6 +593,9 @@ class TD3:
         self.expected_mode_risk_loss = expected_mode_risk_loss
         self.dense_risk = dense_risk
         self.overlap_risk = overlap_risk
+        self.actor_dense_risk = dense_risk if actor_dense_risk is None else bool(actor_dense_risk)
+        self.actor_overlap_risk = overlap_risk if actor_overlap_risk is None else bool(actor_overlap_risk)
+        self.balanced_projection_loss = bool(balanced_projection_loss)
         self.teacher_data = teacher_data
         self.teacher_weight = teacher_weight
         self.rollout_router_temperature = rollout_router_temperature
@@ -751,7 +769,7 @@ class TD3:
                         risk = expected_mode_risk(batch.physical, active, policy.logits.softmax(dim=-1), controls)
                     else:
                         risk = lookahead_risk(batch.physical, active, action[..., 4:],
-                                              dense=self.dense_risk, overlap=self.overlap_risk)
+                                              dense=self.actor_dense_risk, overlap=self.actor_overlap_risk)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
                 if self.navigation_weight:
                     navigation = _navigation_loss(
@@ -762,7 +780,7 @@ class TD3:
                     actor_loss = actor_loss + self.navigation_weight * navigation
                 if self.projection_weight:
                     actor_loss = actor_loss + self.projection_weight * _projection_loss(
-                        policy, batch.teacher, batch.teacher_mask,
+                        policy, batch.teacher, batch.teacher_mask, balanced=self.balanced_projection_loss,
                     )
                 if self.coordination_weight:
                     tuning = policy.consensus_inputs

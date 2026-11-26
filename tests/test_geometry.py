@@ -2340,6 +2340,73 @@ def test_navigation_loss_cross_track_guard_and_lnav_heading_penalty():
         assert logits.grad[0, 1, 3].item() > 0.0
 
 
+def test_equivariant_layer_search_breaks_ties_by_altitude_and_colors_not_slot_order():
+    # Two co-altitude aircraft heading toward a crossing conflict: swapping slot order AND tie_colors
+    # must produce the exact permuted vertical split (higher color climbs, lower color descends).
+    pos = torch.tensor([[[-6000.0, 0.0, 182.88], [0.0, -6000.0, 182.88]]])
+    direc = torch.tensor([[[1.0, 0.0], [0.0, 1.0]]])
+    speed = torch.full((1, 2), 180.0)
+    zero = torch.zeros_like(speed)
+    active = torch.ones(1, 2, dtype=torch.bool)
+    adj = torch.tensor([[[False, True], [True, False]]])
+    action = torch.zeros(1, 2, 7)
+    action[..., 0] = 1.0
+    state = (pos, direc, speed, zero, speed, speed, pos[..., 2])
+    opts = dict(iterations=2, fallback=0, by_component=True, vertical_heading=True, directional_heading=True,
+                extra_rounds=2, batched_layer_search=True, joint_layer_search=True, batched_layer_margin=6.0,
+                early_layer_search=True, exact_layer_forecast=True, joint_layer_reserve=10.0)
+    colors_a = torch.tensor([[0, 1]])
+    cmd_a, feas_a = protected_command(action, state, adj, active, None, **opts, tie_colors=colors_a)
+    # Swap aircraft 0 and 1 along with their colors:
+    perm = torch.tensor([1, 0])
+    state_b = tuple(t[:, perm] for t in state)
+    cmd_b, feas_b = protected_command(action[:, perm], state_b, adj, active, None, **opts,
+                                      tie_colors=colors_a[:, perm])
+    assert feas_a.all() and feas_b.all()
+    assert cmd_a[0, 1, 1].item() > 0.5 and cmd_a[0, 0, 1].item() < -0.5
+    torch.testing.assert_close(cmd_b, cmd_a[:, perm], atol=1e-5, rtol=1e-5)
+    # plan_gap_maneuver also obeys explicit tie_colors symmetrically.
+    g_a, _, _ = plan_gap_maneuver(state, active, torch.zeros(1, 2, 3), margin=6.0, tie_colors=colors_a)
+    g_b, _, _ = plan_gap_maneuver(state_b, active, torch.zeros(1, 2, 3), margin=6.0, tie_colors=colors_a[:, perm])
+    assert g_a[0, 1, 1].item() > 0.5 and g_a[0, 0, 1].item() < -0.5
+    torch.testing.assert_close(g_b, g_a[:, perm], atol=1e-5, rtol=1e-5)
+
+
+def test_balanced_projection_loss_equalizes_rare_altitude_class():
+    from train.td3 import _projection_loss
+
+    n = 11
+    logits = torch.zeros(1, n, 4, requires_grad=True)
+    speed = torch.zeros(1, n, 2, requires_grad=True)
+    altitude = torch.zeros(1, n, requires_grad=True)
+    heading = torch.zeros(1, n, requires_grad=True)
+    with torch.no_grad():
+        logits[0, :10, 1] = 10.0  # 10 easy SPD predictions (~0 CE loss)
+        logits[0, 10, 0] = 10.0   # 1 wrong ALT prediction (~10 CE loss)
+    teacher = torch.zeros(1, n, 3)
+    teacher[0, :10, 0] = 0.05     # 10 tiny SPD targets
+    teacher[0, 10, 1] = 1.0       # 1 large ALT target
+    mask = torch.ones(1, n, dtype=torch.bool)
+    pol = SimpleNamespace(logits=logits, speed=speed, altitude=altitude, heading=heading)
+    flat = _projection_loss(pol, teacher, mask, balanced=False)
+    bal = _projection_loss(pol, teacher, mask, balanced=True)
+    # Flat loss dilutes the 1 ALT error by 1/11 (~0.91); balanced macro-averages SPD & ALT (~5.0).
+    assert bal.item() > 4.0 * flat.item()
+    # Empty mask returns exact finite zero.
+    empty = _projection_loss(pol, teacher, torch.zeros_like(mask), balanced=True)
+    assert empty.item() == 0.0 and torch.isfinite(empty)
+
+
+def test_actor_dense_overlap_risk_decoupled_from_critic_reward_flags():
+    from train.td3 import TD3
+
+    learner = TD3(device="cpu", width=32, dense_risk=False, overlap_risk=False,
+                  actor_dense_risk=True, actor_overlap_risk=True, balanced_projection_loss=True)
+    assert not learner.dense_risk and not learner.overlap_risk
+    assert learner.actor_dense_risk and learner.actor_overlap_risk and learner.balanced_projection_loss
+
+
+
 
 
 

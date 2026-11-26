@@ -99,7 +99,7 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
 
 
 def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None, return_conflict_mask=False,
-                      return_feasible_mask=False):
+                      return_feasible_mask=False, tie_colors=None):
     """Choose a decentralized gap-tick action from passive ADS-B tracks alone.
 
     Each aircraft relies exclusively on locally sensed tracks (no inter-aircraft
@@ -141,7 +141,7 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     altitude = physical[0][..., 2]
     tied = (altitude.unsqueeze(-1) - altitude.unsqueeze(-2)).abs() <= 1e-3
     tie_graph = tied & (nominal_conflict | nominal_conflict.transpose(-1, -2))
-    colors = greedy_colors(tie_graph)
+    colors = greedy_colors(tie_graph) if tie_colors is None else tie_colors
     higher = (altitude.unsqueeze(-1) > altitude.unsqueeze(-2) + 1e-3) | (
         tied & (colors.unsqueeze(-1) > colors.unsqueeze(-2))
     )

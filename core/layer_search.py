@@ -77,7 +77,7 @@ def layer_clearance(height, vertical_speed, target, entry, exit, *, accelerated=
     return torch.maximum(minimum, -maximum).clamp_min(0)
 
 
-def improve_layer_choices(compatible, *, rounds=4, preferred=None, preserve=None):
+def improve_layer_choices(compatible, *, rounds=4, preferred=None, preserve=None, option_bonus=None, pair_priority=None):
     """Try paired commands without introducing new nominally unsafe pairs."""
     batch, aircraft, _, options, _ = compatible.shape
     choice = torch.zeros(batch, aircraft, dtype=torch.long, device=compatible.device)
@@ -109,7 +109,16 @@ def improve_layer_choices(compatible, *, rounds=4, preferred=None, preserve=None
             _, lost_clearance = edge_deltas(preserve, other, current)
             introduced = introduced + lost_clearance
         gains = gains.masked_fill((introduced != 0) | ~upper[..., None, None], 0)
-        best, selected = gains.flatten(1).max(dim=-1, keepdim=True)
+        if option_bonus is None and pair_priority is None:
+            best, selected = gains.flatten(1).max(dim=-1, keepdim=True)
+        else:
+            score = gains.to(torch.float32)
+            if option_bonus is not None:
+                score = score + option_bonus[:, :, None, :, None] + option_bonus[:, None, :, None, :]
+            if pair_priority is not None:
+                score = score + pair_priority[..., None, None]
+            score = score.masked_fill(gains <= 0, 0.0)
+            best, selected = score.flatten(1).max(dim=-1, keepdim=True)
         pair = selected // (options * options)
         choice = torch.where((indices == pair // aircraft) & (best > 0), selected // options % options, choice)
         choice = torch.where((indices == pair % aircraft) & (best > 0), selected % options, choice)
@@ -121,7 +130,7 @@ def _aircraft_triples(aircraft, device):
     return torch.tensor(list(combinations(range(aircraft), 3)), dtype=torch.long, device=device)
 
 
-def improve_three_aircraft_choices(compatible, choices, components, *, preferred=None, preserve=None):
+def improve_three_aircraft_choices(compatible, choices, components, *, preferred=None, preserve=None, option_bonus=None):
     """Improve nominal clearance first and then the preferred margin."""
     batch_size, aircraft, _, option_count, _ = compatible.shape
     if aircraft < 3:
@@ -139,16 +148,17 @@ def improve_three_aircraft_choices(compatible, choices, components, *, preferred
     if not worlds.numel():
         return choices
     if worlds.numel() == batch_size:
-        return _search_triples(compatible, choices, components, single, before, preferred, preserve)
+        return _search_triples(compatible, choices, components, single, before, preferred, preserve, option_bonus)
 
     subset = tuple(value.index_select(0, worlds) for value in (compatible, choices, components, single, before))
     preferred = preferred.index_select(0, worlds) if preferred is not None else None
     reserved = preserve.index_select(0, worlds) if preserve is not None else None
-    revised = _search_triples(*subset, preferred, reserved)
+    bonus = option_bonus.index_select(0, worlds) if option_bonus is not None else None
+    revised = _search_triples(*subset, preferred, reserved, bonus)
     return choices.index_copy(0, worlds, revised)
 
 
-def _search_triples(compatible, choices, components, single, before, preferred, preserve):
+def _search_triples(compatible, choices, components, single, before, preferred, preserve, option_bonus=None):
     batch_size, aircraft, _, option_count, _ = compatible.shape
     # Any newly unsafe pair outweighs all possible gains in the airspace.
     pairs = aircraft * (aircraft - 1) // 2
@@ -179,6 +189,7 @@ def _search_triples(compatible, choices, components, single, before, preferred, 
         return choices
     options = torch.arange(option_count, device=compatible.device)
     other_choice = options != choices.unsqueeze(-1)
+    int_bonus = None if option_bonus is None else (option_bonus * 100.0).round().to(torch.int32)
 
     # Score option cubes only for triples that share a component in this world.
     options_per_triple = option_count ** 3
@@ -211,7 +222,14 @@ def _search_triples(compatible, choices, components, single, before, preferred, 
                  + first_third.unsqueeze(-2) + second_third.unsqueeze(-3))
         allowed = (other_choice[world, first, :, None, None] & other_choice[world, second, None, :, None]
                    & other_choice[world, third, None, None, :])
-        values, index = gains.masked_fill(~allowed, 0).flatten(1).max(dim=-1)
+        if int_bonus is None:
+            values, index = gains.masked_fill(~allowed, 0).flatten(1).max(dim=-1)
+        else:
+            triple_bonus = (int_bonus[world, first, :, None, None]
+                            + int_bonus[world, second, None, :, None]
+                            + int_bonus[world, third, None, None, :])
+            scored = torch.where(allowed & (gains > 0), gains * 256 + (triple_bonus + 128), 0)
+            values, index = scored.flatten(1).max(dim=-1)
         # The exhaustive order used the first triple and option on a tie.
         candidate = triplet * options_per_triple + index
         ranked = torch.where(values > 0, values.long() * stride + (stride - 1 - candidate), 0)

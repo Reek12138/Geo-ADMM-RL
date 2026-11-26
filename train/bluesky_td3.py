@@ -13,6 +13,7 @@ from time import perf_counter, sleep
 
 import torch
 
+from core.conflict_graph import greedy_colors
 from envs.bluesky_graph import (
     CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SELECTED_ALTITUDE_EDGE_FEATURES,
     SELECTED_ALTITUDE_NODE_FEATURE, ObservationProfile,
@@ -263,6 +264,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     distill_unprotected_projection = getattr(args, "distill_unprotected_projection", False)
     distill_gap_mpc = getattr(args, "distill_gap_mpc", False)
     per_aircraft_distill_feasible = getattr(args, "per_aircraft_distill_feasible", False)
+    equivariant_distill_teacher = getattr(args, "equivariant_distill_teacher", False)
     intervention_penalty = float(getattr(args, "intervention_penalty", 0.05))
     shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
     gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
@@ -359,6 +361,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         scheduled = bool(args.admm_k) and ((decision - 1) % interval == 0)
         in_conflict = None
         gap_feasible = None
+        teacher = executed
+        distill_ok = aircraft_feasible
+        distill_in_conflict = None
+        distill_gap_feasible = None
         if scheduled:
             if per_aircraft_distill_feasible:
                 executed, feasible, aircraft_feasible = project(
@@ -368,8 +374,23 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 executed, feasible = project(action, physical, graph[2], graph[3], consensus)
                 aircraft_feasible = feasible
             safety_override = graph[-1]
+            if equivariant_distill_teacher:
+                obs_colors = greedy_colors(graph[2])
+                if per_aircraft_distill_feasible:
+                    teacher, _, distill_ok = project(
+                        action, physical, graph[2], graph[3], consensus,
+                        return_aircraft_feasible=True, tie_colors=obs_colors,
+                    )
+                else:
+                    teacher, distill_ok = project(
+                        action, physical, graph[2], graph[3], consensus, tie_colors=obs_colors,
+                    )
+            else:
+                teacher = executed
+                distill_ok = aircraft_feasible if per_aircraft_distill_feasible else feasible
         elif args.admm_k and gap_policy == "hold":
             executed = torch.zeros_like(executed)
+            teacher = executed
         elif args.admm_k and gap_policy == "mpc":
             route_heading = (corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
                              if use_corridor_recovery else None)
@@ -378,18 +399,27 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 return_conflict_mask=True, return_feasible_mask=True,
             )
             safety_override = graph[-1] & in_conflict
+            if equivariant_distill_teacher and distill_gap_mpc:
+                obs_colors = greedy_colors(graph[2])
+                teacher, _, _, distill_in_conflict, distill_gap_feasible = plan_gap_maneuver(
+                    physical, graph[3], action[..., 4:], margin=gap_margin, route_heading=route_heading,
+                    return_conflict_mask=True, return_feasible_mask=True, tie_colors=obs_colors,
+                )
+            else:
+                teacher = executed
+                distill_in_conflict = in_conflict
+                distill_gap_feasible = gap_feasible
         step_raw = None
         if unprotected is not None:
             step_raw = unprotected
         elif step_projection_rng is not None:
             step_raw = torch.rand(graph[-1].shape[0], device=device, generator=step_projection_rng) < step_unprotected_fraction
-        teacher = executed
         distill_tick = scheduled or (distill_gap_mpc and bool(args.admm_k) and gap_policy == "mpc")
         if step_raw is not None:
             executed = torch.where(step_raw[:, None, None], action[..., 4:], executed)
             safety_override = safety_override & ~step_raw.unsqueeze(-1)
             if not (distill_tick and distill_unprotected_projection):
-                teacher = executed
+                teacher = torch.where(step_raw[:, None, None], executed, teacher)
         if args.overlap_native:
             environment.start_step(executed)
             learn(decision)
@@ -416,14 +446,13 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         if scheduled:
             # Keep feasible shadow labels separate from raw execution and its reward.
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
-                                  if distill_unprotected_projection else correction)
-            distill_ok = aircraft_feasible if per_aircraft_distill_feasible else feasible
+                                  if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
             learned_projection = graph[-1] & distill_ok & (teacher_correction > 1e-4)
         elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
-                                  if distill_unprotected_projection else correction)
+                                  if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
             lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05)
-            learned_projection = (graph[-1] & in_conflict & gap_feasible & ~lnav_heading_turn
+            learned_projection = (graph[-1] & distill_in_conflict & distill_gap_feasible & ~lnav_heading_turn
                                   & (teacher_correction > 1e-4))
             gap_mpc_labels_recorded += learned_projection.sum()
         category = info.get("category")
@@ -703,7 +732,11 @@ def train(args, *, monitor=None):
         raise ValueError("Native contact tolerance is an option for the tensor simulator")
     if args.event_checks_per_decision < 1 or (args.event_checks_per_decision != 1 and args.plan != "b"):
         raise ValueError("Additional event checks require the tensor simulator")
-    if args.expected_mode_risk and (args.raw_risk_weight <= 0 or args.dense_risk or args.overlap_risk):
+    if getattr(args, "equivariant_distill_teacher", False) and not (args.admm_k and args.projection_weight > 0):
+        raise ValueError("Equivariant distillation teacher requires ADMM projection and positive projection weight")
+    actor_dense_risk = args.dense_risk or getattr(args, "actor_dense_risk", False)
+    actor_overlap_risk = args.overlap_risk or getattr(args, "actor_overlap_risk", False)
+    if args.expected_mode_risk and (args.raw_risk_weight <= 0 or actor_dense_risk or actor_overlap_risk):
         raise ValueError("Expected mode risk requires positive raw risk weight and the standard risk geometry")
     if args.resume and args.initialize:
         raise ValueError("Choose either a fresh initialization or a training checkpoint resume")
@@ -760,6 +793,8 @@ def train(args, *, monitor=None):
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
                   dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
+                  actor_dense_risk=actor_dense_risk, actor_overlap_risk=actor_overlap_risk,
+                  balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   condition_raw_critic=condition_raw_critic,
@@ -946,6 +981,10 @@ def build_parser():
                         help="Distill feasible decentralized gap-tick MPC conflict resolutions into the actor")
     parser.add_argument("--per-aircraft-distill-feasible", action="store_true",
                         help="Distill individually conflict-free layer resolutions even if an unrelated pair fails")
+    parser.add_argument("--equivariant-distill-teacher", action="store_true",
+                        help="Compute observation-color-aligned permutation-equivariant teacher labels without altering executed safety projection")
+    parser.add_argument("--balanced-projection-loss", action="store_true",
+                        help="Macro-average projection classification and regression losses equally across present action modes")
     parser.add_argument("--intervention-penalty", type=float, default=0.05,
                         help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
     parser.add_argument("--critic-huber-beta", type=float, default=1.0,
@@ -988,6 +1027,10 @@ def build_parser():
     parser.add_argument("--dense-risk", action="store_true")
     parser.add_argument("--overlap-risk", action="store_true",
                         help="Also penalize loss of vertical separation during the horizontal conflict interval")
+    parser.add_argument("--actor-dense-risk", action="store_true",
+                        help="Use dense top-3 lookahead risk in the actor loss without altering critic environment rewards")
+    parser.add_argument("--actor-overlap-risk", action="store_true",
+                        help="Use full horizontal-overlap vertical risk in the actor loss without altering critic environment rewards")
     parser.add_argument("--overlap-native", action="store_true")
     parser.add_argument("--audit-frames", action="store_true", help="Audit native BlueSky outcomes each physics frame")
     parser.add_argument("--navigation-weight", type=float, default=0.0)

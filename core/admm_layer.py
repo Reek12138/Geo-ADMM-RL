@@ -168,7 +168,7 @@ class AltitudePlan:
 def altitude_admm(position, horizontal_velocity, proposal, active, *, minimum_altitude, maximum_altitude,
                   horizon=120.0, horizontal_radius=5000.0, vertical_radius=91.44, max_offset=91.44,
                   climb_time=15.0, iterations=5, rho=8.0, mobility=None, warm_dual=None, margin=3.0,
-                  colored_ties=False, extra_rounds=0, exchange=None, colored_updates=False,
+                  colored_ties=False, tie_colors=None, extra_rounds=0, exchange=None, colored_updates=False,
                   vertical_speed=None, acceleration=1.524):
     """Resolve residual horizontal interactions using bounded piecewise-affine climbs.
 
@@ -195,7 +195,7 @@ def altitude_admm(position, horizontal_velocity, proposal, active, *, minimum_al
     ordering = torch.where(gap > 0, 1.0, -1.0)
     if colored_ties:
         ties = edge & (gap.abs() < 1e-3)
-        colors = greedy_colors(ties | ties.transpose(-1, -2))
+        colors = greedy_colors(ties | ties.transpose(-1, -2)) if tie_colors is None else tie_colors
         above = colors.unsqueeze(-1) > colors.unsqueeze(-2)
         ordering = torch.where(ties, torch.where(above, 1.0, -1.0), ordering)
     lower = (minimum_altitude - position[..., 2]).clamp_min(-max_offset)

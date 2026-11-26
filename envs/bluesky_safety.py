@@ -107,7 +107,7 @@ def _protect_heading(state, planned_speed, heading, active, *, altitude_command=
 
 def _admm_plans(action, state, ground_delta, adjacency, active, consensus, iterations, extra_rounds,
                 *, independent_tiers=False, exchange=None, colored_updates=False, observe_residuals=None,
-                channel="primary", vertical_margin=0.0):
+                channel="primary", vertical_margin=0.0, tie_colors=None):
     speed = state.ground_speed
     initial_speed = speed + ground_delta * action[..., 0]
     remaining_altitude = (state.selected_altitude - state.position[..., 2]).clamp(-LAYER, LAYER)
@@ -136,6 +136,7 @@ def _admm_plans(action, state, ground_delta, adjacency, active, consensus, itera
                            active, minimum_altitude=0.0, maximum_altitude=304.8, horizon=SCALE.horizon,
                            horizontal_radius=SCALE.horizontal_radius, iterations=iterations,
                            warm_dual=altitude_dual, rho=altitude_rho, mobility=mobility, colored_ties=True,
+                           tie_colors=tie_colors,
                            margin=max(3.0, float(vertical_margin)), vertical_speed=state.vertical_speed,
                            extra_rounds=extra_rounds, exchange=altitude_exchange, colored_updates=colored_updates)
     if observe_residuals is not None:
@@ -145,11 +146,11 @@ def _admm_plans(action, state, ground_delta, adjacency, active, consensus, itera
 
 def _project_components(action, state, ground_delta, adjacency, members, active, consensus, iterations, extra_rounds,
                         *, exchange=None, colored_updates=False, observe_residuals=None, channel="primary",
-                        vertical_margin=0.0):
+                        vertical_margin=0.0, tie_colors=None):
     first, second, initial_altitude, remaining_altitude = _admm_plans(
         action, state, ground_delta, adjacency, active, consensus, iterations, extra_rounds, exchange=exchange,
         colored_updates=colored_updates, observe_residuals=observe_residuals, channel=channel,
-        vertical_margin=vertical_margin,
+        vertical_margin=vertical_margin, tie_colors=tie_colors,
     )
     changes_altitude = active & (initial_altitude.abs() > 1.0)
     first_issues = first.conflicts.any(dim=-1) | changes_altitude
@@ -191,7 +192,7 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
                       batched_layer_margin=0.0, accelerated_layer_forecast=False, preserve_imminent_clearance=False,
                       early_layer_search=False, exact_layer_forecast=False,
                       joint_layer_search=False, joint_layer_reserve=0.0, exchange=None, colored_updates=False,
-                      observe_residuals=None, return_aircraft_feasible=False):
+                      observe_residuals=None, return_aircraft_feasible=False, tie_colors=None):
     action = action[..., 4:]
     state = PhysicalState(*state)
     ground_delta = CAS_DELTA * (state.tas / state.cas.clamp_min(1)).clamp(0.8, 2.0)
@@ -205,12 +206,13 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
         members = labels.unsqueeze(-1) == labels.unsqueeze(-2)
     proposed, feasible = _project_components(action, state, ground_delta, adjacency, members, active, consensus,
                                              iterations, extra_rounds, exchange=exchange, colored_updates=colored_updates,
-                                             observe_residuals=observe_residuals, vertical_margin=batched_layer_margin)
+                                             observe_residuals=observe_residuals, vertical_margin=batched_layer_margin,
+                                             tie_colors=tie_colors)
     if fallback:
         fixed, verified = _project_components(action, state, ground_delta, adjacency, members, active, None, fallback, 0,
                                               exchange=exchange, colored_updates=colored_updates,
                                               observe_residuals=observe_residuals, channel="fallback",
-                                              vertical_margin=batched_layer_margin)
+                                              vertical_margin=batched_layer_margin, tie_colors=tie_colors)
         proposed = torch.where((verified & ~feasible).unsqueeze(-1), fixed, proposed)
         feasible = feasible | verified
     proposed = proposed.clamp(-1, 1)
@@ -227,7 +229,7 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
             state, controls, active, feasible, members=members, margin=batched_layer_margin,
             accelerated=accelerated_layer_forecast, early=early_layer_search, exact=exact_layer_forecast,
             preserve_imminent=preserve_imminent_clearance, joint=joint_layer_search,
-            joint_reserve=joint_layer_reserve, return_aircraft_feasible=True,
+            joint_reserve=joint_layer_reserve, return_aircraft_feasible=True, tie_colors=tie_colors,
         )
         feasible = feasible | layer_feasible
         aircraft_feasible = aircraft_feasible | aircraft_layer_feasible
@@ -293,7 +295,7 @@ def _joint_clearance_reserve(clearance, overlaps, entry, choice, reserve):
 
 def _discrete_layer_search(state, controls, active, feasible, *, members=None, margin=0.0, accelerated=False,
                            preserve_imminent=False, early=False, exact=False, joint=False, joint_reserve=0.0,
-                           return_aircraft_feasible=False):
+                           return_aircraft_feasible=False, tie_colors=None):
     if not isfinite(joint_reserve) or joint_reserve < 0 or (joint_reserve and not joint):
         raise ValueError("The reserve must be nonnegative and requires three-aircraft search")
     forecast = _forecast_command(state, controls, dense=False)
@@ -333,13 +335,41 @@ def _discrete_layer_search(state, controls, active, feasible, *, members=None, m
         # Do not trade away existing separation on a developing contact for a different pair.
         preserve = ~imminent[..., None, None] | (clearance >= baseline[..., None, None] - 1.0)
     compatible = (clearance >= LAYER - 1e-4) | independent
-    choice = improve_layer_choices(compatible, preferred=preferred, preserve=preserve)
+    option_bonus = None
+    pair_priority = None
+    if tie_colors is not None:
+        # Break tied layer-search choices symmetrically using relative altitude and observation colors
+        # instead of arbitrary slot index order, so permutation-equivariant actors can distill them.
+        baseline_clearance = clearance[..., 0, 0]
+        deficient_pairs = overlaps & (baseline_clearance < LAYER + margin - 1e-4)
+        tied = (height.unsqueeze(-1) - height.unsqueeze(-2)).abs() <= 1e-3
+        higher = (height.unsqueeze(-1) > height.unsqueeze(-2) + 1e-3) | (
+            tied & (tie_colors.unsqueeze(-1) > tie_colors.unsqueeze(-2))
+        )
+        want_up = (deficient_pairs & higher).any(dim=-1)
+        want_down = (deficient_pairs & ~higher).any(dim=-1)
+        sense = want_up.to(torch.float32) - want_down.to(torch.float32)
+        signed = candidates.to(torch.float32) * sense.unsqueeze(-1)
+        abs_cand = candidates.to(torch.float32).abs()
+        option_bonus = torch.where(
+            signed > 0.2, 0.20,
+            torch.where(
+                signed > 0.01, 0.14,
+                torch.where(
+                    signed < -0.01, -0.20,
+                    torch.where(abs_cand <= 1e-5, 0.04, torch.where(abs_cand <= 0.01, 0.02, 0.0)),
+                ),
+            ),
+        )
+        pair_priority = (0.05 * (1.0 - lo.to(torch.float32) / SCALE.horizon).clamp(0.0, 1.0)).masked_fill(~overlaps, 0.0)
+    choice = improve_layer_choices(compatible, preferred=preferred, preserve=preserve,
+                                   option_bonus=option_bonus, pair_priority=pair_priority)
     if joint:
         reserved = _joint_clearance_reserve(clearance, overlaps, lo, choice, joint_reserve) if joint_reserve else None
         if preserve is not None:
             reserved = preserve if reserved is None else reserved & preserve
         choice = improve_three_aircraft_choices(compatible, choice, connected_components(overlaps),
-                                               preferred=preferred, preserve=reserved)
+                                               preferred=preferred, preserve=reserved, option_bonus=option_bonus)
     batch, aircraft, _, options, _ = compatible.shape
     other = choice[:, None, :, None, None].expand(batch, aircraft, aircraft, options, 1)
     own = choice[:, :, None, None].expand(batch, aircraft, aircraft, 1)
