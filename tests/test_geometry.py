@@ -2311,6 +2311,36 @@ def test_actor_q_weight_scales_critic_term_linearly():
     torch.testing.assert_close(torch.tensor(losses[1]), torch.tensor(0.25 * losses[0]), atol=1e-3, rtol=1e-3)
 
 
+def test_navigation_loss_cross_track_guard_and_lnav_heading_penalty():
+    point = torch.tensor([[[-10000.0, 0.0, 182.88], [10000.0, 2500.0, 182.88]]])
+    direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    speed = torch.full((1, 2), 180.0)
+    zero = torch.zeros_like(speed)
+    active = torch.ones_like(speed, dtype=torch.bool)
+    state = PhysicalState(point, direction, speed, zero, speed, speed, point[..., 2])
+    adjacency = torch.tensor([[[False, True], [True, False]]])
+    node = torch.zeros(1, 2, 24)
+    node[..., 6] = 1.0
+    node[0, 0, 5] = 0.176  # widening safe return turn for slot 0 (LNAV=0)
+    node[0, 0, 8] = 0.0
+    node[0, 1, 8] = 1.0    # slot 1 is LNAV=1 in conflict
+    graph = (node, None, adjacency, active)
+
+    # Below min cross-track threshold (0.2 < 0.35): safe_turn stays inactive; above (0.5 >= 0.35): active!
+    for ct, expect_grad in ((0.2, False), (0.5, True)):
+        node[0, 0, 9] = ct
+        logits = torch.zeros(1, 2, 4, requires_grad=True)
+        heading = torch.zeros(1, 2, requires_grad=True)
+        policy = SimpleNamespace(logits=logits, heading=heading)
+        loss = _navigation_loss(policy, graph, state.tensors(), 0.25,
+                                safe_min_cross_track=0.35, lnav_heading_penalty=0.5)
+        loss.backward()
+        assert (heading.grad[0, 0].abs().item() > 0) == expect_grad
+        # Slot 1 (LNAV=1 in conflict) receives positive gradient on logit[3] (penalizing HDG probability).
+        assert logits.grad[0, 1, 3].item() > 0.0
+
+
+
 
 
 

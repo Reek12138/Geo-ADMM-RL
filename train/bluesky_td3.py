@@ -662,6 +662,12 @@ def train(args, *, monitor=None):
     actor_q_weight = getattr(args, "actor_q_weight", 1.0)
     if not isfinite(actor_q_weight) or actor_q_weight < 0:
         raise ValueError("Actor Q weight must be finite and nonnegative")
+    safe_min_ct = getattr(args, "safe_navigation_min_cross_track", 0.0)
+    if not isfinite(safe_min_ct) or safe_min_ct < 0:
+        raise ValueError("Safe navigation min cross-track must be finite and nonnegative")
+    lnav_hdg_pen = getattr(args, "lnav_heading_penalty", 0.0)
+    if not isfinite(lnav_hdg_pen) or lnav_hdg_pen < 0:
+        raise ValueError("LNAV heading penalty must be finite and nonnegative")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -759,6 +765,8 @@ def train(args, *, monitor=None):
                   condition_raw_critic=condition_raw_critic,
                   critic_huber_beta=critic_huber_beta,
                   actor_q_weight=actor_q_weight,
+                  safe_navigation_min_cross_track=safe_min_ct,
+                  lnav_heading_penalty=lnav_hdg_pen,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -985,6 +993,10 @@ def build_parser():
     parser.add_argument("--navigation-weight", type=float, default=0.0)
     parser.add_argument("--safe-navigation-weight", type=float, default=0.0,
                         help="Relative supervision weight for safe return turns inside the conflict graph")
+    parser.add_argument("--safe-navigation-min-cross-track", type=float, default=0.0,
+                        help="Only apply safe-navigation turns inside the conflict graph when |cross_track| >= this fraction of 20 km")
+    parser.add_argument("--lnav-heading-penalty", type=float, default=0.0,
+                        help="Relative penalty on HDG mode probability for on-route (LNAV=1) aircraft inside the conflict graph")
     parser.add_argument("--projection-weight", type=float, default=0.0)
     parser.add_argument("--coordination-weight", type=float, default=0.0,
                         help="Differentiate the continuous projection to train the ADMM warm start")

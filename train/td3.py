@@ -422,7 +422,7 @@ def _collision_target(collision, bootstrap, first_probability, second_probabilit
     return torch.where(collision, 1.0, future_risk)
 
 
-def _navigation_loss(policy, graph, physical, safe_weight):
+def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_track=0.0, lnav_heading_penalty=0.0):
     node, _, adjacency, active = graph
     heading_error = torch.atan2(node[..., 5], node[..., 6])
     want_heading = (node[..., 8] < 0.5) & (heading_error.abs() > radians(0.25))
@@ -436,6 +436,8 @@ def _navigation_loss(policy, graph, physical, safe_weight):
     loss = 0.5 * (_active_mean(route, turn) + _active_mean(route, hold)) + _active_mean(tracking, turn)
     if safe_weight:
         linked_turn = active & ~clear & want_heading
+        if safe_min_cross_track > 0.0:
+            linked_turn = linked_turn & (node[..., 9].abs() >= safe_min_cross_track)
         proposed = target.masked_fill(~linked_turn, 0.0)
         with torch.no_grad():
             state = PhysicalState(*physical)
@@ -443,6 +445,10 @@ def _navigation_loss(policy, graph, physical, safe_weight):
                                              adjacency, active)
         safe_turn = linked_turn & (permitted.abs() > 0.05)
         loss = loss + safe_weight * _active_mean(route + tracking, safe_turn)
+    if lnav_heading_penalty > 0.0:
+        on_route_conflict = active & ~clear & (node[..., 8] > 0.5)
+        hdg_prob = policy.logits.softmax(dim=-1)[..., 3]
+        loss = loss + lnav_heading_penalty * _active_mean(hdg_prob, on_route_conflict)
     return loss
 
 
@@ -520,7 +526,8 @@ class TD3:
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
                  coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
-                 condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0):
+                 condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
+                 safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
@@ -585,6 +592,8 @@ class TD3:
         self.updates = 0
         self.critic_huber_beta = float(critic_huber_beta)
         self.actor_q_weight = float(actor_q_weight)
+        self.safe_navigation_min_cross_track = float(safe_navigation_min_cross_track)
+        self.lnav_heading_penalty = float(lnav_heading_penalty)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -745,7 +754,11 @@ class TD3:
                                               dense=self.dense_risk, overlap=self.overlap_risk)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
                 if self.navigation_weight:
-                    navigation = _navigation_loss(policy, batch.graph, batch.physical, self.safe_navigation_weight)
+                    navigation = _navigation_loss(
+                        policy, batch.graph, batch.physical, self.safe_navigation_weight,
+                        safe_min_cross_track=self.safe_navigation_min_cross_track,
+                        lnav_heading_penalty=self.lnav_heading_penalty,
+                    )
                     actor_loss = actor_loss + self.navigation_weight * navigation
                 if self.projection_weight:
                     actor_loss = actor_loss + self.projection_weight * _projection_loss(
