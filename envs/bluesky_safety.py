@@ -191,7 +191,7 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
                       batched_layer_margin=0.0, accelerated_layer_forecast=False, preserve_imminent_clearance=False,
                       early_layer_search=False, exact_layer_forecast=False,
                       joint_layer_search=False, joint_layer_reserve=0.0, exchange=None, colored_updates=False,
-                      observe_residuals=None):
+                      observe_residuals=None, return_aircraft_feasible=False):
     action = action[..., 4:]
     state = PhysicalState(*state)
     ground_delta = CAS_DELTA * (state.tas / state.cas.clamp_min(1)).clamp(0.8, 2.0)
@@ -221,15 +221,20 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
     else:
         heading = _protect_heading(state, speed, proposed[..., 2], active, altitude_command=altitude_command)
     controls = torch.stack((proposed[..., 0], proposed[..., 1], heading), dim=-1)
+    aircraft_feasible = feasible
     if batched_layer_search:
-        controls, layer_feasible = _discrete_layer_search(
+        controls, layer_feasible, aircraft_layer_feasible = _discrete_layer_search(
             state, controls, active, feasible, members=members, margin=batched_layer_margin,
             accelerated=accelerated_layer_forecast, early=early_layer_search, exact=exact_layer_forecast,
             preserve_imminent=preserve_imminent_clearance, joint=joint_layer_search,
-            joint_reserve=joint_layer_reserve,
+            joint_reserve=joint_layer_reserve, return_aircraft_feasible=True,
         )
         feasible = feasible | layer_feasible
-    return controls.masked_fill(~active.unsqueeze(-1), 0.0), feasible
+        aircraft_feasible = aircraft_feasible | aircraft_layer_feasible
+    out = controls.masked_fill(~active.unsqueeze(-1), 0.0)
+    if return_aircraft_feasible:
+        return out, feasible, aircraft_feasible
+    return out, feasible
 
 
 def _altitude_at(altitude, target, rate, time):
@@ -287,7 +292,8 @@ def _joint_clearance_reserve(clearance, overlaps, entry, choice, reserve):
 
 
 def _discrete_layer_search(state, controls, active, feasible, *, members=None, margin=0.0, accelerated=False,
-                           preserve_imminent=False, early=False, exact=False, joint=False, joint_reserve=0.0):
+                           preserve_imminent=False, early=False, exact=False, joint=False, joint_reserve=0.0,
+                           return_aircraft_feasible=False):
     if not isfinite(joint_reserve) or joint_reserve < 0 or (joint_reserve and not joint):
         raise ValueError("The reserve must be nonnegative and requires three-aircraft search")
     forecast = _forecast_command(state, controls, dense=False)
@@ -342,7 +348,10 @@ def _discrete_layer_search(state, controls, active, feasible, *, members=None, m
     scope = active.unsqueeze(-2) if members is None else members
     layer_feasible = active & ~(scope & layer_issues.unsqueeze(-2)).any(dim=-1)
     altitude = candidates.gather(-1, choice.unsqueeze(-1)).squeeze(-1)
-    return torch.stack((controls[..., 0], altitude, controls[..., 2]), dim=-1), layer_feasible
+    controls_out = torch.stack((controls[..., 0], altitude, controls[..., 2]), dim=-1)
+    if return_aircraft_feasible:
+        return controls_out, layer_feasible, active & ~layer_issues
+    return controls_out, layer_feasible
 
 
 def _margin_bands(distance, gap):

@@ -262,6 +262,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
     distill_unprotected_projection = getattr(args, "distill_unprotected_projection", False)
     distill_gap_mpc = getattr(args, "distill_gap_mpc", False)
+    per_aircraft_distill_feasible = getattr(args, "per_aircraft_distill_feasible", False)
+    intervention_penalty = float(getattr(args, "intervention_penalty", 0.05))
     shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
     gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
     step_projection_rng = None
@@ -352,12 +354,19 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         physical = environment.physical
         executed = action[..., 4:]
         feasible = torch.zeros_like(graph[-1])
+        aircraft_feasible = feasible
         safety_override = torch.zeros_like(graph[-1])
         scheduled = bool(args.admm_k) and ((decision - 1) % interval == 0)
         in_conflict = None
         gap_feasible = None
         if scheduled:
-            executed, feasible = project(action, physical, graph[2], graph[3], consensus)
+            if per_aircraft_distill_feasible:
+                executed, feasible, aircraft_feasible = project(
+                    action, physical, graph[2], graph[3], consensus, return_aircraft_feasible=True,
+                )
+            else:
+                executed, feasible = project(action, physical, graph[2], graph[3], consensus)
+                aircraft_feasible = feasible
             safety_override = graph[-1]
         elif args.admm_k and gap_policy == "hold":
             executed = torch.zeros_like(executed)
@@ -389,7 +398,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             future, reward, done, info = environment.step(executed)
         correction = (executed - action[..., 4:]).square().sum(dim=-1)
         interventions += ((correction > 1e-5) & safety_override).sum()
-        reward = reward.float() - 0.05 * correction * safety_override
+        reward = reward.float() - intervention_penalty * correction * safety_override
         terminal = ~future[-1] | done.unsqueeze(-1)
         if exploration is not None:
             exploration.end(terminal)
@@ -405,11 +414,16 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             # Keep feasible shadow labels separate from raw execution and its reward.
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if distill_unprotected_projection else correction)
-            learned_projection = graph[-1] & feasible & (teacher_correction > 1e-4)
+            distill_ok = aircraft_feasible if per_aircraft_distill_feasible else feasible
+            keep_alt = per_aircraft_distill_feasible & graph[2].any(dim=-1) & (teacher[..., 1].abs() > 0.01)
+            learned_projection = graph[-1] & distill_ok & ((teacher_correction > 1e-4) | keep_alt)
         elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if distill_unprotected_projection else correction)
-            learned_projection = graph[-1] & in_conflict & gap_feasible & (teacher_correction > 1e-4)
+            lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05)
+            keep_alt = per_aircraft_distill_feasible & (teacher[..., 1].abs() > 0.01)
+            learned_projection = (graph[-1] & in_conflict & gap_feasible & ~lnav_heading_turn
+                                  & ((teacher_correction > 1e-4) | keep_alt))
             gap_mpc_labels_recorded += learned_projection.sum()
         category = info.get("category")
         if category is None:
@@ -638,6 +652,9 @@ def train(args, *, monitor=None):
         raise ValueError("Gap-tick MPC distillation requires periodic ADMM, MPC gap policy, and positive projection weight")
     if getattr(args, "window_terminal_events", False) and not (args.multi_step_return and args.return_window >= 2):
         raise ValueError("Window terminal event aggregation requires multi-step returns")
+    intervention_penalty = getattr(args, "intervention_penalty", 0.05)
+    if not isfinite(intervention_penalty) or intervention_penalty < 0:
+        raise ValueError("Intervention penalty must be finite and nonnegative")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -910,6 +927,10 @@ def build_parser():
                         help="Keep feasible scheduled projection targets for raw exploration without executing them")
     parser.add_argument("--distill-gap-mpc", action="store_true",
                         help="Distill feasible decentralized gap-tick MPC conflict resolutions into the actor")
+    parser.add_argument("--per-aircraft-distill-feasible", action="store_true",
+                        help="Distill individually conflict-free layer resolutions and retain conflicting altitude labels")
+    parser.add_argument("--intervention-penalty", type=float, default=0.05,
+                        help="Reward penalty multiplier for safety-layer overrides of the actor proposal")
     parser.add_argument("--window-terminal-events", action="store_true",
                         help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")

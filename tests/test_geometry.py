@@ -2045,4 +2045,120 @@ def test_gap_mpc_equal_altitude_sense_matches_altitude_admm_and_avoids_chain_dea
     assert torch.equal(cmd3[0, :, 1].sign(), admm3.offset[0].sign())
 
 
+def test_per_aircraft_distill_feasible_isolates_unrelated_unresolvable_pair_and_preserves_controls():
+    # Pair (0, 1) is already inside 5 km at identical altitude -> unresolvable even after layer search.
+    # Pair (2, 3) is 12 km apart head-on at identical altitude -> cleanly resolved by layer search.
+    pos = torch.tensor([[
+        [-500.0, 0.0, 182.88], [500.0, 0.0, 182.88],
+        [40000.0, 0.0, 182.88], [52000.0, 0.0, 182.88],
+    ]])
+    direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [1.0, 0.0], [-1.0, 0.0]]])
+    speed = torch.full((1, 4), 180.0)
+    active = torch.ones((1, 4), dtype=torch.bool)
+    adj = torch.zeros((1, 4, 4), dtype=torch.bool)
+    adj[0, 0, 1] = adj[0, 1, 0] = adj[0, 2, 3] = adj[0, 3, 2] = True
+    action = torch.zeros((1, 4, 7))
+    action[..., 0] = 1.0
+    state = (pos, direction, speed, torch.zeros_like(speed), speed, speed, pos[..., 2].clone())
+    opts = dict(directional_heading=True, extra_rounds=2, batched_layer_search=True, batched_layer_margin=6.0)
+
+    ctrl_plain, feas_plain = protected_command(action, state, adj, active, None, 2, 0, **opts)
+    ctrl_ext, feas_ext, ac_feas = protected_command(
+        action, state, adj, active, None, 2, 0, return_aircraft_feasible=True, **opts,
+    )
+    torch.testing.assert_close(ctrl_plain, ctrl_ext, rtol=0.0, atol=0.0)
+    assert torch.equal(feas_plain, feas_ext)
+    # Whole-airspace feasible is False for everyone because by_component=False and pair (0,1) failed,
+    # whereas per-aircraft feasible isolates pair (2,3) as individually conflict-free!
+    assert not feas_ext.any()
+    assert not ac_feas[0, 0] and not ac_feas[0, 1]
+    assert ac_feas[0, 2] and ac_feas[0, 3]
+    assert (ctrl_ext[0, 2:, 1].abs() > 0.5).all()
+
+
+def test_gap_mpc_distillation_masks_lnav_heading_turns_and_retains_agreed_altitude(tmp_path):
+    from train.td3 import DeviceReplay, TD3
+
+    class MixedLnavGapEnv:
+        def __init__(self):
+            self.category = torch.tensor([0, 2])
+            # World 0 (LNAV=1 crossing) & World 1 (LNAV=0 yaw): identical close pair where vertical is blocked
+            # near floor/ceiling? Use a simple synthetic check by monkeypatching plan_gap_maneuver in _run.
+            pos = torch.tensor([
+                [[0.0, 0.0, 182.88], [12000.0, 0.0, 182.88]],
+                [[0.0, 0.0, 182.88], [12000.0, 0.0, 182.88]],
+            ])
+            direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]] * 2)
+            speed = torch.full((2, 2), 180.0)
+            zero = torch.zeros(2, 2)
+            self.physical = (pos, direction, speed, zero, speed, speed, pos[..., 2].clone())
+
+        def _graph(self):
+            nodes = torch.zeros(2, 2, 24)
+            nodes[..., 6] = 1.0
+            nodes[0, :, 8] = 1.0  # World 0: LNAV=1
+            nodes[1, :, 8] = 0.0  # World 1: LNAV=0 (off-route yaw)
+            edges = torch.zeros(2, 2, 2, 18)
+            adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+            adj[:, 0, 1] = adj[:, 1, 0] = True
+            active = torch.ones(2, 2, dtype=torch.bool)
+            return nodes, edges, adj, active
+
+        def reset(self):
+            return self._graph()
+
+        def step(self, executed):
+            done = torch.zeros(2, dtype=torch.bool)
+            zero = torch.zeros(2, dtype=torch.long)
+            info = {"arrivals": zero, "collisions": zero, "exits": zero, "timeouts": zero,
+                    "category": self.category, "route_count": torch.tensor([6, 6])}
+            return self._graph(), torch.ones(2, 2), done, info
+
+    args = bluesky_td3.build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(tmp_path / "lnav-gap"),
+        "--width", "32", "--envs", "2", "--aircraft", "2", "--decisions", "2",
+        "--warmup", "10", "--batch", "2", "--inference-batch", "2", "--replay", "16",
+        "--updates", "1", "--admm-k", "2", "--admm-communication-period", "12",
+        "--admm-gap-policy", "mpc", "--executed-action-critic", "--projected-target-action",
+        "--projected-actor-ste", "--projection-weight", "0.4", "--log-every", "2",
+        "--detection-km", "35", "--no-geodesic-navigation", "--no-far-conflict-observation",
+        "--selected-altitude-observation", "--cross-track-observation",
+        "--distill-gap-mpc", "--per-aircraft-distill-feasible", "--intervention-penalty", "0.2",
+    ])
+    args.output.mkdir(parents=True, exist_ok=True)
+    learner = TD3(device="cpu", width=32, learning_rate=1e-4, projection_weight=0.4)
+    with torch.no_grad():
+        learner.actor.router.weight.zero_()
+        learner.actor.router.bias.copy_(torch.tensor([5.0, -5.0, -5.0, -5.0]))
+
+    def fake_gap(physical, active, proposal, **kwargs):
+        # Slot 0 gets heading turn [0, 0, 1], slot 1 gets altitude [-0, 1, 0]
+        cmd = torch.tensor([
+            [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        ])
+        inc = torch.ones((2, 2), dtype=torch.bool)
+        feas = torch.ones((2, 2), dtype=torch.bool)
+        return cmd, torch.tensor([1, 1]), torch.tensor([0, 0]), inc, feas
+
+    captured = []
+    orig_append = DeviceReplay.append
+    orig_gap = bluesky_td3.plan_gap_maneuver
+    try:
+        DeviceReplay.append = lambda self, rollout: (captured.append(rollout), orig_append(self, rollout))[1]
+        bluesky_td3.plan_gap_maneuver = fake_gap
+        bluesky_td3._run(args, torch.device("cpu"), learner, MixedLnavGapEnv())
+    finally:
+        DeviceReplay.append = orig_append
+        bluesky_td3.plan_gap_maneuver = orig_gap
+
+    gap_step = captured[1]
+    # World 0 (LNAV=1): slot 0 heading turn MUST be masked out; slot 1 altitude kept.
+    assert not gap_step.teacher_mask[0, 0]
+    assert gap_step.teacher_mask[0, 1]
+    # World 1 (LNAV=0): both slot 0 heading turn and slot 1 altitude kept.
+    assert gap_step.teacher_mask[1, 0] and gap_step.teacher_mask[1, 1]
+
+
+
 
