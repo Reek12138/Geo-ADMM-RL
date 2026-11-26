@@ -221,6 +221,16 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                       exact_layer_forecast=getattr(args, "exact_layer_forecast", False),
                       preserve_imminent_clearance=getattr(args, "preserve_imminent_clearance", False),
                       joint_layer_reserve=args.joint_layer_reserve)
+    distill_zero_project = partial(
+        protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
+        by_component=args.component_projection, vertical_heading=args.vertical_heading,
+        directional_heading=args.directional_heading, extra_rounds=args.dense_extra_rounds,
+        batched_layer_search=args.batched_layer_search, joint_layer_search=args.joint_layer_search,
+        batched_layer_margin=0.0, early_layer_search=getattr(args, "early_layer_search", False),
+        exact_layer_forecast=getattr(args, "exact_layer_forecast", False),
+        preserve_imminent_clearance=getattr(args, "preserve_imminent_clearance", False),
+        joint_layer_reserve=args.joint_layer_reserve,
+    )
     gap_margin = getattr(args, "batched_layer_margin", 0.0) or 6.0
 
     def _hold_gap_projector(proposal, physical, adjacency, active):
@@ -265,6 +275,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     distill_gap_mpc = getattr(args, "distill_gap_mpc", False)
     per_aircraft_distill_feasible = getattr(args, "per_aircraft_distill_feasible", False)
     equivariant_distill_teacher = getattr(args, "equivariant_distill_teacher", False)
+    zero_proposal_distill_teacher = getattr(args, "zero_proposal_distill_teacher", False)
     intervention_penalty = float(getattr(args, "intervention_penalty", 0.05))
     shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
     gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
@@ -376,14 +387,28 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             safety_override = graph[-1]
             if equivariant_distill_teacher:
                 obs_colors = greedy_colors(graph[2])
+                if zero_proposal_distill_teacher:
+                    off_route = graph[0][..., 8] < 0.5
+                    zero_hdg = torch.where(off_route, action[..., 6], torch.zeros_like(action[..., 6]))
+                    has_hdg = zero_hdg.abs() > 0.05
+                    teacher_action = torch.zeros_like(action)
+                    teacher_action[..., 0] = (~has_hdg).to(action.dtype)
+                    teacher_action[..., 3] = has_hdg.to(action.dtype)
+                    teacher_action[..., 6] = zero_hdg
+                    teacher_consensus = None
+                    teacher_proj = distill_zero_project
+                else:
+                    teacher_action = action
+                    teacher_consensus = consensus
+                    teacher_proj = project
                 if per_aircraft_distill_feasible:
-                    teacher, _, distill_ok = project(
-                        action, physical, graph[2], graph[3], consensus,
+                    teacher, _, distill_ok = teacher_proj(
+                        teacher_action, physical, graph[2], graph[3], teacher_consensus,
                         return_aircraft_feasible=True, tie_colors=obs_colors,
                     )
                 else:
-                    teacher, distill_ok = project(
-                        action, physical, graph[2], graph[3], consensus, tie_colors=obs_colors,
+                    teacher, distill_ok = teacher_proj(
+                        teacher_action, physical, graph[2], graph[3], teacher_consensus, tie_colors=obs_colors,
                     )
             else:
                 teacher = executed
@@ -401,8 +426,16 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             safety_override = graph[-1] & in_conflict
             if equivariant_distill_teacher and distill_gap_mpc:
                 obs_colors = greedy_colors(graph[2])
+                if zero_proposal_distill_teacher:
+                    off_route = graph[0][..., 8] < 0.5
+                    gap_proposal = torch.zeros_like(action[..., 4:])
+                    gap_proposal[..., 2] = torch.where(off_route, action[..., 6], torch.zeros_like(action[..., 6]))
+                    teacher_gap_margin = 0.0
+                else:
+                    gap_proposal = action[..., 4:]
+                    teacher_gap_margin = gap_margin
                 teacher, _, _, distill_in_conflict, distill_gap_feasible = plan_gap_maneuver(
-                    physical, graph[3], action[..., 4:], margin=gap_margin, route_heading=route_heading,
+                    physical, graph[3], gap_proposal, margin=teacher_gap_margin, route_heading=route_heading,
                     return_conflict_mask=True, return_feasible_mask=True, tie_colors=obs_colors,
                 )
             else:
@@ -734,6 +767,8 @@ def train(args, *, monitor=None):
         raise ValueError("Additional event checks require the tensor simulator")
     if getattr(args, "equivariant_distill_teacher", False) and not (args.admm_k and args.projection_weight > 0):
         raise ValueError("Equivariant distillation teacher requires ADMM projection and positive projection weight")
+    if getattr(args, "zero_proposal_distill_teacher", False) and not getattr(args, "equivariant_distill_teacher", False):
+        raise ValueError("Zero-proposal distillation teacher requires --equivariant-distill-teacher")
     actor_dense_risk = args.dense_risk or getattr(args, "actor_dense_risk", False)
     actor_overlap_risk = args.overlap_risk or getattr(args, "actor_overlap_risk", False)
     if args.expected_mode_risk and (args.raw_risk_weight <= 0 or actor_dense_risk or actor_overlap_risk):
@@ -983,6 +1018,8 @@ def build_parser():
                         help="Distill individually conflict-free layer resolutions even if an unrelated pair fails")
     parser.add_argument("--equivariant-distill-teacher", action="store_true",
                         help="Compute observation-color-aligned permutation-equivariant teacher labels without altering executed safety projection")
+    parser.add_argument("--zero-proposal-distill-teacher", action="store_true",
+                        help="Compute the equivariant teacher from zero speed/altitude proposals and zero layer margin to eliminate proximal-echo micro-nudges")
     parser.add_argument("--balanced-projection-loss", action="store_true",
                         help="Macro-average projection classification and regression losses equally across present action modes")
     parser.add_argument("--intervention-penalty", type=float, default=0.05,

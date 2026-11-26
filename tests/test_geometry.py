@@ -2406,6 +2406,34 @@ def test_actor_dense_overlap_risk_decoupled_from_critic_reward_flags():
     assert learner.actor_dense_risk and learner.actor_overlap_risk and learner.balanced_projection_loss
 
 
+def test_zero_proposal_distill_teacher_eliminates_proximal_echo_micro_nudges():
+    # Two aircraft ALREADY separated by 1 full layer (91.44 m): a spurious +0.15 ALT proposal is echoed
+    # by proximal projection, whereas zero-proposal zero-margin projection cleanly returns HOLD (0.0).
+    pos = torch.tensor([[[-6000.0, 0.0, 91.44], [0.0, -6000.0, 182.88]]])
+    direc = torch.tensor([[[1.0, 0.0], [0.0, 1.0]]])
+    speed = torch.full((1, 2), 180.0)
+    zero = torch.zeros_like(speed)
+    active = torch.ones(1, 2, dtype=torch.bool)
+    adj = torch.tensor([[[False, True], [True, False]]])
+    state = (pos, direc, speed, zero, speed, speed, pos[..., 2])
+    noisy_action = torch.zeros(1, 2, 7)
+    noisy_action[0, 0, 2] = 1.0
+    noisy_action[0, 0, 5] = -0.15  # spurious small ALT nudge away from already-separated upper aircraft
+    noisy_action[0, 1, 0] = 1.0
+    zero_action = torch.zeros(1, 2, 7)
+    zero_action[..., 0] = 1.0
+    common = dict(iterations=2, fallback=0, by_component=True, vertical_heading=True, directional_heading=True,
+                  extra_rounds=2, batched_layer_search=True, joint_layer_search=True,
+                  early_layer_search=True, exact_layer_forecast=True, joint_layer_reserve=10.0)
+    echo_cmd, _ = protected_command(noisy_action, state, adj, active, None, **common,
+                                    batched_layer_margin=6.0, tie_colors=torch.tensor([[0, 1]]))
+    clean_cmd, _ = protected_command(zero_action, state, adj, active, None, **common,
+                                     batched_layer_margin=0.0, tie_colors=torch.tensor([[0, 1]]))
+    assert echo_cmd[0, 0, 1].abs().item() > 0.10
+    assert clean_cmd[0, :, 1].abs().max().item() < 0.04
+
+
+
 
 
 
