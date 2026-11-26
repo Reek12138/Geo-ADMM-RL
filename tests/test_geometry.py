@@ -2279,6 +2279,39 @@ def test_critic_huber_beta_recovers_expected_return_under_rare_collision_tail():
     assert abs(mean_q - 54.0) < 3.0
 
 
+def test_actor_q_weight_scales_critic_term_linearly():
+    from train.td3 import Rollout, TD3
+
+    nodes = torch.zeros(2, 2, 24)
+    edges = torch.zeros(2, 2, 2, 18)
+    adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+    active = torch.ones(2, 2, dtype=torch.bool)
+    action = torch.zeros(2, 2, 7)
+    action[..., 0] = 1.0
+    reward = torch.full((2, 2), 10.0)
+    terminal = torch.ones(2, 2, dtype=torch.bool)
+    pos = torch.zeros(2, 2, 3)
+    direction = torch.tensor([[[1.0, 0.0], [1.0, 0.0]]]).expand(2, 2, 2).clone()
+    scalar = torch.ones(2, 2)
+    physical = (pos, direction, *(scalar for _ in range(5)))
+    batch = Rollout((nodes, edges, adj, active), action, reward, (nodes, edges, adj, active),
+                    terminal, torch.zeros(2, 2, 3), torch.zeros(2, 2, dtype=torch.bool),
+                    physical, torch.zeros(2, dtype=torch.long))
+
+    losses = []
+    for weight in (1.0, 0.25):
+        torch.manual_seed(11)
+        learner = TD3(device="cpu", width=32, learning_rate=1e-4, actor_q_weight=weight)
+        with torch.no_grad():
+            learner.critic.first.value[-1].bias.fill_(40.0)
+            learner.critic.second.value[-1].bias.fill_(40.0)
+        learner.update(batch)  # update 1 (critic only)
+        _, actor_loss = learner.update(batch)  # update 2 (actor runs)
+        losses.append(float(actor_loss))
+    torch.testing.assert_close(torch.tensor(losses[1]), torch.tensor(0.25 * losses[0]), atol=1e-3, rtol=1e-3)
+
+
+
 
 
 

@@ -520,7 +520,7 @@ class TD3:
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
                  coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
-                 condition_raw_critic=False, critic_huber_beta=1.0):
+                 condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
@@ -584,6 +584,7 @@ class TD3:
             self.anchor.load_state_dict(anchor_state)
         self.updates = 0
         self.critic_huber_beta = float(critic_huber_beta)
+        self.actor_q_weight = float(actor_q_weight)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -733,6 +734,8 @@ class TD3:
                     actor_loss = -_active_mean(objective, active & ~raw_aircraft)
                 else:
                     actor_loss = -_active_mean(objective, active)
+                if self.actor_q_weight != 1.0:
+                    actor_loss = self.actor_q_weight * actor_loss
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)

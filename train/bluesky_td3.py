@@ -659,6 +659,9 @@ def train(args, *, monitor=None):
     critic_huber_beta = getattr(args, "critic_huber_beta", 1.0)
     if not isfinite(critic_huber_beta) or critic_huber_beta <= 0:
         raise ValueError("Critic Huber beta must be positive and finite")
+    actor_q_weight = getattr(args, "actor_q_weight", 1.0)
+    if not isfinite(actor_q_weight) or actor_q_weight < 0:
+        raise ValueError("Actor Q weight must be finite and nonnegative")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -755,6 +758,7 @@ def train(args, *, monitor=None):
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   condition_raw_critic=condition_raw_critic,
                   critic_huber_beta=critic_huber_beta,
+                  actor_q_weight=actor_q_weight,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -938,6 +942,8 @@ def build_parser():
                         help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
     parser.add_argument("--critic-huber-beta", type=float, default=1.0,
                         help="Smooth-L1 transition beta for critic TD errors (large beta learns expected return, not median)")
+    parser.add_argument("--actor-q-weight", type=float, default=1.0,
+                        help="Weight scaling the critic -Q term in the actor loss relative to distillation and navigation")
     parser.add_argument("--window-terminal-events", action="store_true",
                         help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")
