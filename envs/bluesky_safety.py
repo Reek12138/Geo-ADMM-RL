@@ -341,13 +341,16 @@ def _discrete_layer_search(state, controls, active, feasible, *, members=None, m
         # Break tied layer-search choices symmetrically using relative altitude and observation colors
         # instead of arbitrary slot index order, so permutation-equivariant actors can distill them.
         baseline_clearance = clearance[..., 0, 0]
-        deficient_pairs = overlaps & (baseline_clearance < LAYER + margin - 1e-4)
+        nominal_pairs = overlaps & (baseline_clearance < LAYER - 1e-4)
+        margin_pairs = overlaps & (baseline_clearance < LAYER + margin - 1e-4)
+        has_nominal = nominal_pairs.any(dim=-1, keepdim=True)
+        sense_pairs = torch.where(has_nominal, nominal_pairs, margin_pairs)
         tied = (height.unsqueeze(-1) - height.unsqueeze(-2)).abs() <= 1e-3
         higher = (height.unsqueeze(-1) > height.unsqueeze(-2) + 1e-3) | (
             tied & (tie_colors.unsqueeze(-1) > tie_colors.unsqueeze(-2))
         )
-        want_up = (deficient_pairs & higher).any(dim=-1)
-        want_down = (deficient_pairs & ~higher).any(dim=-1)
+        want_up = (sense_pairs & higher).any(dim=-1)
+        want_down = (sense_pairs & ~higher).any(dim=-1)
         sense = want_up.to(torch.float32) - want_down.to(torch.float32)
         signed = candidates.to(torch.float32) * sense.unsqueeze(-1)
         abs_cand = candidates.to(torch.float32).abs()
