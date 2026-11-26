@@ -4,7 +4,7 @@ from math import radians
 
 import torch
 
-from core.conflict_graph import _ball_interval
+from core.conflict_graph import _ball_interval, greedy_colors
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, SCALE
 from envs.bluesky_safety import PhysicalState, _active_pairs, _forecast_command
 from envs.observations import LAYER
@@ -136,11 +136,15 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     candidates = torch.cat((hold.unsqueeze(1), proposal.unsqueeze(1), moves), dim=1)
     candidates = candidates.masked_fill(~active[:, None, :, None], 0.0)
 
-    # Deterministic ADS-B vertical sense (higher climbs, lower descends; slot tie-break).
+    # Deterministic ADS-B vertical sense (higher climbs, lower descends; greedy-color tie-break
+    # aligned with altitude_admm(colored_ties=True) and observation node[..., 23]).
     altitude = physical[0][..., 2]
-    slots = torch.arange(aircraft, device=device)
     tied = (altitude.unsqueeze(-1) - altitude.unsqueeze(-2)).abs() <= 1e-3
-    higher = (altitude.unsqueeze(-1) > altitude.unsqueeze(-2) + 1e-3) | (tied & (slots.unsqueeze(-1) < slots.unsqueeze(-2)))
+    tie_graph = tied & (nominal_conflict | nominal_conflict.transpose(-1, -2))
+    colors = greedy_colors(tie_graph)
+    higher = (altitude.unsqueeze(-1) > altitude.unsqueeze(-2) + 1e-3) | (
+        tied & (colors.unsqueeze(-1) > colors.unsqueeze(-2))
+    )
     want_up = (nominal_conflict & higher).any(dim=-1)
     want_down = (nominal_conflict & ~higher).any(dim=-1)
     sense = want_up.to(dtype) - want_down.to(dtype)

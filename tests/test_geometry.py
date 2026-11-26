@@ -19,8 +19,8 @@ from core.layer_search import improve_layer_choices, improve_three_aircraft_choi
 from core.native_vertical import altitude_paths
 from core.rstd import speed_forbidden_interval
 from envs.bluesky_graph import (
-    CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SELECTED_ALTITUDE_EDGE_FEATURES, SELECTED_ALTITUDE_NODE_FEATURE,
-    cross_track_km, traffic_graph, with_far_horizontal_observation,
+    CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SCALE, SELECTED_ALTITUDE_EDGE_FEATURES,
+    SELECTED_ALTITUDE_NODE_FEATURE, cross_track_km, traffic_graph, with_far_horizontal_observation,
 )
 from envs.bluesky_safety import (
     PhysicalState, _directional_heading, _joint_clearance_reserve, _protect_heading, coordination_loss, expected_mode_risk,
@@ -1494,7 +1494,7 @@ def test_decentralized_gap_mpc_breaks_symmetry_preserves_yaw_and_checks_inertia(
     state = (position, direction, speed, torch.zeros_like(speed), speed, speed, position[..., 2])
     commands, hold_contacts, planned_contacts = plan_gap_maneuver(state, active, proposal)
     assert hold_contacts.item() == 1 and planned_contacts.item() == 0
-    assert commands[0, 0, 1] > 0 and commands[0, 1, 1] < 0
+    assert commands[0, 0, 1] < 0 and commands[0, 1, 1] > 0
 
     # (2) Changing aircraft 1's private proposal never changes aircraft 0's chosen command (true decentralization).
     alt_proposal = proposal.clone()
@@ -2000,9 +2000,49 @@ def test_distill_gap_mpc_records_conflicting_feasible_gap_labels_and_masks_clear
     assert gap_step.unprotected.all()
     assert gap_step.teacher_mask[0].all()
     assert not gap_step.teacher_mask[1].any()
-    assert (gap_step.teacher[0, :, 1].abs() > 0.5).all()
+    assert gap_step.teacher[0, 0, 1] < -0.5 and gap_step.teacher[0, 1, 1] > 0.5
     torch.testing.assert_close(env.executed[1], gap_step.action[..., 4:])
     metrics = json.loads((args.output / "metrics.jsonl").read_text().splitlines()[-1])
     assert metrics["recorded_gap_mpc_projection_labels"] == 2
+
+
+def test_gap_mpc_equal_altitude_sense_matches_altitude_admm_and_avoids_chain_deadlock():
+    # (1) 2-aircraft equal-altitude head-on: Gap-MPC and altitude_admm(colored_ties=True) agree on signs.
+    pos2 = torch.tensor([[[-6000.0, 0.0, 182.88], [6000.0, 0.0, 182.88]]])
+    dir2 = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    spd2 = torch.full((1, 2), 180.0)
+    act2 = torch.ones((1, 2), dtype=torch.bool)
+    prop2 = torch.zeros((1, 2, 3))
+    st2 = (pos2, dir2, spd2, torch.zeros_like(spd2), spd2, spd2, pos2[..., 2])
+    mpc_cmd, hold_c, plan_c = plan_gap_maneuver(st2, act2, prop2)
+    admm_res = altitude_admm(
+        pos2, dir2 * spd2.unsqueeze(-1), torch.zeros_like(spd2), act2,
+        minimum_altitude=0.0, maximum_altitude=304.8, horizon=SCALE.horizon,
+        horizontal_radius=SCALE.horizontal_radius, iterations=3, colored_ties=True, margin=6.0,
+    )
+    assert hold_c.item() == 1 and plan_c.item() == 0
+    assert torch.equal(mpc_cmd[0, :, 1].sign(), admm_res.offset[0].sign())
+    assert mpc_cmd[0, 0, 1] < 0 and mpc_cmd[0, 1, 1] > 0
+
+    # (2) 3-aircraft equal-altitude chain (0-1 and 1-2 conflict, 0-2 clear): greedy coloring assigns
+    # colors (0, 1, 0) so middle aircraft 1 climbs (+1) while 0 and 2 descend (-1) with zero deadlock.
+    # Aircraft 1 flies east at 220 m/s; aircraft 0 flies west from +12000m (entry at t=17.5s);
+    # aircraft 2 flies west from +24000m (entry at t=47.5s); 0 and 2 are both west at 180 m/s (12km apart).
+    pos3 = torch.tensor([[[12000.0, 0.0, 182.88], [0.0, 0.0, 182.88], [24000.0, 0.0, 182.88]]])
+    dir3 = torch.tensor([[[-1.0, 0.0], [1.0, 0.0], [-1.0, 0.0]]])
+    spd3 = torch.tensor([[180.0, 220.0, 180.0]])
+    act3 = torch.ones((1, 3), dtype=torch.bool)
+    prop3 = torch.zeros((1, 3, 3))
+    st3 = (pos3, dir3, spd3, torch.zeros_like(spd3), spd3, spd3, pos3[..., 2])
+    cmd3, hold3, plan3 = plan_gap_maneuver(st3, act3, prop3)
+    admm3 = altitude_admm(
+        pos3, dir3 * spd3.unsqueeze(-1), torch.zeros_like(spd3), act3,
+        minimum_altitude=0.0, maximum_altitude=304.8, horizon=SCALE.horizon,
+        horizontal_radius=SCALE.horizontal_radius, iterations=3, colored_ties=True, margin=6.0,
+    )
+    assert hold3.item() == 2 and plan3.item() == 0
+    assert cmd3[0, 0, 1] < 0 and cmd3[0, 1, 1] > 0 and cmd3[0, 2, 1] < 0
+    assert torch.equal(cmd3[0, :, 1].sign(), admm3.offset[0].sign())
+
 
 
