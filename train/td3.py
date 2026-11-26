@@ -520,7 +520,7 @@ class TD3:
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
                  coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
-                 condition_raw_critic=False):
+                 condition_raw_critic=False, critic_huber_beta=1.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
         if actor_state is not None:
             self.actor.load_state_dict(actor_state)
@@ -583,6 +583,7 @@ class TD3:
             self.anchor = Actor(width=width).to(device).eval().requires_grad_(False)
             self.anchor.load_state_dict(anchor_state)
         self.updates = 0
+        self.critic_huber_beta = float(critic_huber_beta)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -666,7 +667,8 @@ class TD3:
         else:
             (first, logits1), (second, logits2) = self.critic(*batch.graph, batch.action, risk_heads=self.collision_heads,
                                                              **value_options)
-        error = F.smooth_l1_loss(first, expected, reduction="none") + F.smooth_l1_loss(second, expected, reduction="none")
+        error = (F.smooth_l1_loss(first, expected, reduction="none", beta=self.critic_huber_beta)
+                 + F.smooth_l1_loss(second, expected, reduction="none", beta=self.critic_huber_beta))
         critic_loss = _active_mean(error, active)
         self.critic_optimizer.zero_grad(set_to_none=True)
         if self.collision_heads is None:

@@ -396,9 +396,12 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             future, reward, done, info = environment.finish_step()
         else:
             future, reward, done, info = environment.step(executed)
-        correction = (executed - action[..., 4:]).square().sum(dim=-1)
+        diff_sq = (executed - action[..., 4:]).square()
+        correction = diff_sq.sum(dim=-1)
         interventions += ((correction > 1e-5) & safety_override).sum()
-        reward = reward.float() - intervention_penalty * correction * safety_override
+        heading_penalty = min(intervention_penalty, 0.05)
+        penalty_weights = diff_sq.new_tensor([intervention_penalty, intervention_penalty, heading_penalty])
+        reward = reward.float() - (diff_sq * penalty_weights).sum(dim=-1) * safety_override
         terminal = ~future[-1] | done.unsqueeze(-1)
         if exploration is not None:
             exploration.end(terminal)
@@ -415,15 +418,13 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if distill_unprotected_projection else correction)
             distill_ok = aircraft_feasible if per_aircraft_distill_feasible else feasible
-            keep_alt = per_aircraft_distill_feasible & graph[2].any(dim=-1) & (teacher[..., 1].abs() > 0.01)
-            learned_projection = graph[-1] & distill_ok & ((teacher_correction > 1e-4) | keep_alt)
+            learned_projection = graph[-1] & distill_ok & (teacher_correction > 1e-4)
         elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if distill_unprotected_projection else correction)
             lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05)
-            keep_alt = per_aircraft_distill_feasible & (teacher[..., 1].abs() > 0.01)
             learned_projection = (graph[-1] & in_conflict & gap_feasible & ~lnav_heading_turn
-                                  & ((teacher_correction > 1e-4) | keep_alt))
+                                  & (teacher_correction > 1e-4))
             gap_mpc_labels_recorded += learned_projection.sum()
         category = info.get("category")
         if category is None:
@@ -655,6 +656,9 @@ def train(args, *, monitor=None):
     intervention_penalty = getattr(args, "intervention_penalty", 0.05)
     if not isfinite(intervention_penalty) or intervention_penalty < 0:
         raise ValueError("Intervention penalty must be finite and nonnegative")
+    critic_huber_beta = getattr(args, "critic_huber_beta", 1.0)
+    if not isfinite(critic_huber_beta) or critic_huber_beta <= 0:
+        raise ValueError("Critic Huber beta must be positive and finite")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -750,6 +754,7 @@ def train(args, *, monitor=None):
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   condition_raw_critic=condition_raw_critic,
+                  critic_huber_beta=critic_huber_beta,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -928,9 +933,11 @@ def build_parser():
     parser.add_argument("--distill-gap-mpc", action="store_true",
                         help="Distill feasible decentralized gap-tick MPC conflict resolutions into the actor")
     parser.add_argument("--per-aircraft-distill-feasible", action="store_true",
-                        help="Distill individually conflict-free layer resolutions and retain conflicting altitude labels")
+                        help="Distill individually conflict-free layer resolutions even if an unrelated pair fails")
     parser.add_argument("--intervention-penalty", type=float, default=0.05,
-                        help="Reward penalty multiplier for safety-layer overrides of the actor proposal")
+                        help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
+    parser.add_argument("--critic-huber-beta", type=float, default=1.0,
+                        help="Smooth-L1 transition beta for critic TD errors (large beta learns expected return, not median)")
     parser.add_argument("--window-terminal-events", action="store_true",
                         help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")

@@ -2153,11 +2153,132 @@ def test_gap_mpc_distillation_masks_lnav_heading_turns_and_retains_agreed_altitu
         bluesky_td3.plan_gap_maneuver = orig_gap
 
     gap_step = captured[1]
-    # World 0 (LNAV=1): slot 0 heading turn MUST be masked out; slot 1 altitude kept.
+    # World 0 (LNAV=1): slot 0 heading turn MUST be masked out; slot 1 altitude override kept.
     assert not gap_step.teacher_mask[0, 0]
     assert gap_step.teacher_mask[0, 1]
-    # World 1 (LNAV=0): both slot 0 heading turn and slot 1 altitude kept.
+    # World 1 (LNAV=0): both slot 0 heading turn and slot 1 altitude override kept.
     assert gap_step.teacher_mask[1, 0] and gap_step.teacher_mask[1, 1]
+    # Elevated intervention_penalty (0.2) applies to altitude/speed overrides (slot 1 -> reward ~0.8),
+    # while heading overrides stay capped at 0.05 (slot 0 -> reward ~0.95) so yaw turns aren't suppressed.
+    torch.testing.assert_close(gap_step.reward[0, 0], torch.tensor(0.95), atol=1e-4, rtol=0.0)
+    torch.testing.assert_close(gap_step.reward[0, 1], torch.tensor(0.80), atol=1e-4, rtol=0.0)
+
+
+def test_per_aircraft_distill_does_not_dilute_teacher_mask_with_already_agreed_altitude(tmp_path):
+    from train.td3 import DeviceReplay, TD3
+
+    class AgreedAltEnv:
+        def __init__(self):
+            self.category = torch.tensor([0])
+            pos = torch.tensor([[[0.0, 0.0, 182.88], [12000.0, 0.0, 182.88]]])
+            direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+            speed = torch.full((1, 2), 180.0)
+            zero = torch.zeros(1, 2)
+            self.physical = (pos, direction, speed, zero, speed, speed, pos[..., 2].clone())
+
+        def _graph(self):
+            nodes = torch.zeros(1, 2, 24)
+            nodes[..., 6] = 1.0
+            nodes[..., 8] = 1.0
+            edges = torch.zeros(1, 2, 2, 18)
+            adj = torch.tensor([[[False, True], [True, False]]])
+            active = torch.ones(1, 2, dtype=torch.bool)
+            return nodes, edges, adj, active
+
+        def reset(self):
+            return self._graph()
+
+        def step(self, executed):
+            done = torch.zeros(1, dtype=torch.bool)
+            zero = torch.zeros(1, dtype=torch.long)
+            info = {"arrivals": zero, "collisions": zero, "exits": zero, "timeouts": zero,
+                    "category": self.category, "route_count": torch.tensor([4])}
+            return self._graph(), torch.ones(1, 2), done, info
+
+    args = bluesky_td3.build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(tmp_path / "no-dilute"),
+        "--width", "32", "--envs", "1", "--aircraft", "2", "--decisions", "1",
+        "--warmup", "10", "--batch", "1", "--inference-batch", "1", "--replay", "8",
+        "--updates", "1", "--admm-k", "2", "--executed-action-critic", "--projected-target-action",
+        "--projected-actor-ste", "--projection-weight", "0.4", "--log-every", "1",
+        "--detection-km", "35", "--no-geodesic-navigation", "--no-far-conflict-observation",
+        "--selected-altitude-observation", "--cross-track-observation",
+        "--per-aircraft-distill-feasible",
+    ])
+    args.output.mkdir(parents=True, exist_ok=True)
+    learner = TD3(device="cpu", width=32, learning_rate=1e-4, projection_weight=0.4)
+    with torch.no_grad():
+        # Force deterministic proposal = ALT +1.0 for slot 0 and HOLD for slot 1 via monkeypatch.
+        fixed_action = torch.tensor([[[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+                                      [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]])
+        fixed_cons = (torch.zeros(1, 2), torch.zeros(1, 2), torch.ones(1, 2))
+        learner.proposal_and_consensus = lambda chunk, **kw: (fixed_action, *fixed_cons)
+
+    captured = []
+    orig_append = DeviceReplay.append
+    orig_proj = bluesky_td3.protected_command
+    try:
+        DeviceReplay.append = lambda self, rollout: (captured.append(rollout), orig_append(self, rollout))[1]
+        # Teacher agrees identically with slot 0 (+1.0 alt) and overrides slot 1 (0 -> -1.0 alt).
+        bluesky_td3.protected_command = lambda *a, **kw: (
+            torch.tensor([[[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]]),
+            torch.tensor([[False, False]]),
+            torch.tensor([[True, True]]),
+        )
+        bluesky_td3._run(args, torch.device("cpu"), learner, AgreedAltEnv())
+    finally:
+        DeviceReplay.append = orig_append
+        bluesky_td3.protected_command = orig_proj
+
+    step = captured[0]
+    # Slot 0 already matched teacher identically -> excluded so it doesn't dilute _active_mean.
+    # Slot 1 was overridden and is individually feasible -> included even though whole-airspace feasible=False!
+    assert not step.teacher_mask[0, 0]
+    assert step.teacher_mask[0, 1]
+
+
+def test_critic_huber_beta_recovers_expected_return_under_rare_collision_tail():
+    from train.td3 import Rollout, TD3
+
+    # Bimodal terminal return: 80% safe (+80.0), 20% collision (-50.0) -> true mean = +54.0, median = +80.0.
+    n = 20
+    nodes = torch.zeros(n, 1, 24)
+    edges = torch.zeros(n, 1, 1, 18)
+    adj = torch.zeros(n, 1, 1, dtype=torch.bool)
+    active = torch.ones(n, 1, dtype=torch.bool)
+    action = torch.zeros(n, 1, 7)
+    action[..., 0] = 1.0
+    reward = torch.full((n, 1), 80.0)
+    reward[:4] = -50.0
+    terminal = torch.ones(n, 1, dtype=torch.bool)
+    teacher = torch.zeros(n, 1, 3)
+    teacher_mask = torch.zeros(n, 1, dtype=torch.bool)
+    pos = torch.zeros(n, 1, 3)
+    direction = torch.tensor([[[1.0, 0.0]]]).expand(n, 1, 2).clone()
+    scalar = torch.ones(n, 1)
+    physical = (pos, direction, *(scalar for _ in range(5)))
+    batch = Rollout((nodes, edges, adj, active), action, reward, (nodes, edges, adj, active),
+                    terminal, teacher, teacher_mask, physical, torch.zeros(n, dtype=torch.long))
+
+    def fit_value(beta):
+        torch.manual_seed(7)
+        learner = TD3(device="cpu", width=32, learning_rate=5e-2, critic_warmup_updates=1000, critic_huber_beta=beta)
+        with torch.no_grad():
+            learner.critic.first.value[-1].bias.fill_(80.0)
+            learner.critic.second.value[-1].bias.fill_(80.0)
+        for _ in range(120):
+            learner.update(batch)
+        with torch.no_grad():
+            return float(learner.critic.first(nodes[:1], edges[:1], adj[:1], active[:1], action[:1]).item())
+
+    median_q = fit_value(1.0)
+    mean_q = fit_value(200.0)
+    # beta=1.0 clips the -50 collision tail to slope 1 -> stays near +79.75 (misses -26 collision cost!)
+    assert median_q > 76.0
+    # beta=200.0 stays quadratic across [-50, +80] -> converges cleanly to true expectation (+54.0)!
+    assert abs(mean_q - 54.0) < 3.0
+
+
 
 
 
