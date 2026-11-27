@@ -270,7 +270,8 @@ def measure(actor, directory, args, device, family, iterations):
 
 def _load(path, device):
     state = torch.load(path, map_location=device, weights_only=True)
-    actor = Actor(width=state["width"], equivariant_actor=state.get("equivariant_actor", False)).to(device)
+    actor = Actor(width=state["width"], equivariant_actor=state.get("equivariant_actor", False),
+                  **state.get("actor_architecture", {})).to(device)
     actor.load_state_dict(state["actor"])
     actor.observation_profile = ObservationProfile(**state.get("observation_profile", {}))
     return actor.eval()

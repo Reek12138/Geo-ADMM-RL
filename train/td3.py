@@ -452,7 +452,7 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
     return loss
 
 
-def _projection_loss(policy, teacher, teacher_mask, *, balanced=False):
+def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_balanced=False):
     magnitude = teacher.abs() * teacher.new_tensor([1.0, 3.0, 1.0])
     axis = magnitude.argmax(dim=-1, keepdim=True)
     choice = torch.where(magnitude.amax(dim=-1) > 0.01, axis.squeeze(-1) + 1, 0)
@@ -461,8 +461,25 @@ def _projection_loss(policy, teacher, teacher_mask, *, balanced=False):
     predicted = control.gather(-1, axis).squeeze(-1)
     target = teacher.gather(-1, axis).squeeze(-1)
     deviation = F.smooth_l1_loss(predicted, target, reduction="none")
+    alt_sign_loss = 0.0
+    alt_logits = getattr(policy, "_altitude_logits", None)
+    if alt_logits is not None:
+        alt_sign_mask = teacher_mask & (choice == 2) & (target.abs() >= 0.15)
+        if alt_sign_mask.any():
+            dir_margin = alt_logits[..., 2] - alt_logits[..., 0]
+            sign_target = (target > 0).to(dir_margin.dtype)
+            sign_bce = F.binary_cross_entropy_with_logits(dir_margin, sign_target, reduction="none")
+            alt_sign_loss = 0.5 * _active_mean(sign_bce, alt_sign_mask)
+    if hold_act_balanced:
+        hold_mask = teacher_mask & (choice == 0)
+        act_mask = teacher_mask & (choice > 0)
+        if hold_mask.any() and act_mask.any():
+            route_loss = 0.5 * (_active_mean(route, hold_mask) + _active_mean(route, act_mask))
+        else:
+            route_loss = _active_mean(route, teacher_mask)
+        return route_loss + _active_mean(deviation, act_mask) + alt_sign_loss
     if not balanced:
-        return _active_mean(route, teacher_mask) + _active_mean(deviation, teacher_mask & (choice > 0))
+        return _active_mean(route, teacher_mask) + _active_mean(deviation, teacher_mask & (choice > 0)) + alt_sign_loss
     mask_f = teacher_mask.to(route.dtype)
     cls_oh = F.one_hot(choice, num_classes=4).to(route.dtype) * mask_f.unsqueeze(-1)
     reduce_dims = tuple(range(cls_oh.ndim - 1))
@@ -475,7 +492,7 @@ def _projection_loss(policy, teacher, teacher_mask, *, balanced=False):
     dev_present = cls_present[1:]
     dev_per_cls = (deviation.unsqueeze(-1) * dev_oh).sum(dim=reduce_dims) / dev_counts.clamp_min(1.0)
     dev_loss = (dev_per_cls * dev_present).sum() / dev_present.sum().clamp_min(1.0)
-    return route_loss + dev_loss
+    return route_loss + dev_loss + alt_sign_loss
 
 
 def _teacher_loss(policy, commands, eligible):
@@ -531,6 +548,33 @@ def _anchor_loss(policy, reference, graph, airspaces=None, *, include_off_route=
     return _active_mean(divergence + action_error, preserve)
 
 
+_OPTIONAL_ACTOR_KEY_MARKERS = (
+    "encoder.embed_vertical.",
+    ".global_norm.",
+    ".global_qkv.",
+    ".global_adj_bias",
+    ".global_out.",
+    "vertical_to_router.",
+    "vertical_to_altitude.",
+    "action_refine.",
+)
+
+
+def _load_actor_state(actor, actor_state):
+    if not actor.architecture_config:
+        actor.load_state_dict(actor_state)
+        return
+    incompatible = actor.load_state_dict(actor_state, strict=False)
+    if incompatible.unexpected_keys:
+        raise RuntimeError(f"Unexpected actor checkpoint keys: {incompatible.unexpected_keys}")
+    invalid_missing = [
+        key for key in incompatible.missing_keys
+        if not any(marker in key for marker in _OPTIONAL_ACTOR_KEY_MARKERS)
+    ]
+    if invalid_missing:
+        raise RuntimeError(f"Missing non-optional actor checkpoint keys: {invalid_missing}")
+
+
 class TD3:
     def __init__(self, device, width=256, actor_state=None, learning_rate=3e-4, discount=0.99, tau=0.005,
                  navigation_weight=0.0, projection_weight=0.0, anchor_state=None, anchor_weight=0.0,
@@ -542,10 +586,13 @@ class TD3:
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
                  condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
                  safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0,
-                 balanced_projection_loss=False, actor_dense_risk=None, actor_overlap_risk=None):
-        self.actor = Actor(width=width, equivariant_actor=equivariant_actor).to(device)
+                 balanced_projection_loss=False, hold_act_balanced_projection=False,
+                 actor_dense_risk=None, actor_overlap_risk=None,
+                 actor_architecture=None, anchor_architecture=None):
+        self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
+                           **(actor_architecture or {})).to(device)
         if actor_state is not None:
-            self.actor.load_state_dict(actor_state)
+            _load_actor_state(self.actor, actor_state)
         self.critic = TwinCritic(width=width, action_features=7).to(device)
         self.target_actor = deepcopy(self.actor).eval().requires_grad_(False)
         self.target_critic = deepcopy(self.critic).eval().requires_grad_(False)
@@ -596,6 +643,7 @@ class TD3:
         self.actor_dense_risk = dense_risk if actor_dense_risk is None else bool(actor_dense_risk)
         self.actor_overlap_risk = overlap_risk if actor_overlap_risk is None else bool(actor_overlap_risk)
         self.balanced_projection_loss = bool(balanced_projection_loss)
+        self.hold_act_balanced_projection = bool(hold_act_balanced_projection)
         self.teacher_data = teacher_data
         self.teacher_weight = teacher_weight
         self.rollout_router_temperature = rollout_router_temperature
@@ -605,7 +653,7 @@ class TD3:
         self.last_coordination_loss = None
         self.teacher_rng = torch.Generator(device=device).manual_seed(torch.initial_seed()) if teacher_data else None
         if anchor_state is not None and anchor_weight:
-            self.anchor = Actor(width=width).to(device).eval().requires_grad_(False)
+            self.anchor = Actor(width=width, **(anchor_architecture or {})).to(device).eval().requires_grad_(False)
             self.anchor.load_state_dict(anchor_state)
         self.updates = 0
         self.critic_huber_beta = float(critic_huber_beta)
@@ -780,7 +828,9 @@ class TD3:
                     actor_loss = actor_loss + self.navigation_weight * navigation
                 if self.projection_weight:
                     actor_loss = actor_loss + self.projection_weight * _projection_loss(
-                        policy, batch.teacher, batch.teacher_mask, balanced=self.balanced_projection_loss,
+                        policy, batch.teacher, batch.teacher_mask,
+                        balanced=self.balanced_projection_loss,
+                        hold_act_balanced=self.hold_act_balanced_projection,
                     )
                 if self.coordination_weight:
                     tuning = policy.consensus_inputs

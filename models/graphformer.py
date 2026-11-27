@@ -8,6 +8,9 @@ from torch import nn
 from torch.nn import functional as F
 
 
+VERTICAL_CONTEXT_DIM = 29
+
+
 def mirror_observations(nodes, edges):
     """Reflect the signed heading and lateral features used by the actor."""
     nodes, edges = nodes.clone(), edges.clone()
@@ -16,15 +19,92 @@ def mirror_observations(nodes, edges):
     return nodes, edges
 
 
+def vertical_layer_context(node_features, edge_features, adjacency, active, *, use_selected_altitude=True):
+    """Extract mirror-even 5-layer vertical occupancy, continuous tie-break ranks, and commitment state."""
+    dtype = node_features.dtype
+    mask = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2)
+    mask_f = mask.to(dtype)
+    rel_cur = edge_features[..., 2]
+    rel_tgt = edge_features[..., 13] + node_features[..., 4].unsqueeze(-1) if use_selected_altitude else rel_cur
+    lo = torch.minimum(rel_cur, rel_tgt)
+    hi = torch.maximum(rel_cur, rel_tgt)
+
+    h_gap = edge_features[..., 8].clamp_min(0.0)
+    h_weight = torch.exp(-h_gap / 0.15)
+    urgency = 1.0 - edge_features[..., 9].clamp(0.0, 1.0)
+    pair_w = mask_f * h_weight
+    urgent_w = pair_w * (0.25 + 0.75 * urgency)
+
+    deltas = node_features.new_tensor([-2.0, -1.0, 0.0, 1.0, 2.0])
+    dist_sweep = torch.clamp_min(torch.maximum(lo.unsqueeze(-1) - deltas, deltas - hi.unsqueeze(-1)), 0.0)
+    dist_tgt = (rel_tgt.unsqueeze(-1) - deltas).abs()
+    blocked_sweep = (1.0 - dist_sweep).clamp(0.0, 1.0)
+    blocked_tgt = (1.0 - dist_tgt).clamp(0.0, 1.0)
+
+    count_tgt = (pair_w.unsqueeze(-1) * blocked_tgt).sum(dim=-2) / 4.0
+    max_urgent = (urgent_w.unsqueeze(-1) * blocked_sweep).amax(dim=-2)
+    overlap_mask = mask & (h_weight > 0.5)
+    min_clear = torch.where(overlap_mask.unsqueeze(-1), dist_tgt.clamp_max(2.0), dist_tgt.new_tensor(2.0)).amin(dim=-2) / 2.0
+    transit_up = (urgent_w * ((rel_cur > 0.05) & (rel_cur < 0.95)).to(dtype)).amax(dim=-1, keepdim=True)
+    transit_down = (urgent_w * ((rel_cur < -0.05) & (rel_cur > -0.95)).to(dtype)).amax(dim=-1, keepdim=True)
+    overlap_deg = (pair_w.sum(dim=-1, keepdim=True) / 6.0).clamp_max(2.0)
+
+    deg = mask_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
+    has_nbr = mask.any(dim=-1, keepdim=True).to(dtype)
+    alt_rank = (torch.sigmoid(-rel_cur / 0.25) * mask_f).sum(dim=-1, keepdim=True) / deg * has_nbr
+    tgt_diff = node_features[..., 4].unsqueeze(-1) - rel_tgt if use_selected_altitude else -rel_cur
+    tgt_rank = (torch.sigmoid(tgt_diff / 0.25) * mask_f).sum(dim=-1, keepdim=True) / deg * has_nbr
+    goal_diff = node_features[..., 7].unsqueeze(-1) - node_features[..., 7].unsqueeze(-2)
+    dist_rank = (torch.sigmoid(goal_diff / 0.05) * mask_f).sum(dim=-1, keepdim=True) / deg * has_nbr
+    spd_diff = node_features[..., 0].unsqueeze(-1) - node_features[..., 0].unsqueeze(-2)
+    spd_rank = (torch.sigmoid(spd_diff / 0.05) * mask_f).sum(dim=-1, keepdim=True) / deg * has_nbr
+    mean_urgency = (urgency * mask_f).sum(dim=-1, keepdim=True) / deg * has_nbr
+
+    sel_delta = node_features[..., 4:5].clamp(-2.0, 2.0)
+    is_climbing = (sel_delta > 0.08).to(dtype)
+    is_descending = (sel_delta < -0.08).to(dtype)
+    abs_commit = sel_delta.abs()
+    alt_offset = node_features[..., 3:4].clamp(-2.0, 2.0)
+    off_route = (node_features[..., 8:9] < 0.5).to(dtype)
+
+    context = torch.cat((
+        count_tgt, max_urgent, min_clear, transit_up, transit_down, overlap_deg,
+        alt_rank, tgt_rank, dist_rank, spd_rank, mean_urgency,
+        sel_delta, is_climbing, is_descending, abs_commit, alt_offset, off_route,
+    ), dim=-1)
+    return context.masked_fill(~active.unsqueeze(-1), 0.0)
+
+
+def decode_decoupled_altitude(alt_logits):
+    """Decode [down, stay, up] logits into committed direction * magnitude without sign cancellation."""
+    dir_margin = alt_logits[..., 2] - alt_logits[..., 0]
+    soft_dir = torch.tanh(0.5 * dir_margin)
+    hard_dir = torch.where(dir_margin >= 0.0, 1.0, -1.0).to(alt_logits.dtype)
+    direction = soft_dir + (hard_dir - soft_dir).detach()
+    max_dir = torch.maximum(alt_logits[..., 2], alt_logits[..., 0])
+    magnitude = torch.sigmoid(max_dir - alt_logits[..., 1])
+    return direction * magnitude
+
+
 class GraphLayer(nn.Module):
-    def __init__(self, width, heads):
+    def __init__(self, width, heads, *, global_context=False):
         super().__init__()
         self.heads = heads
         self.head_width = width // heads
+        self.global_context = global_context
         self.node_norm = nn.LayerNorm(width)
         self.qkv = nn.Linear(width, 3 * width)
         self.edge_attention = nn.Sequential(nn.Linear(width, width), nn.SiLU(), nn.Linear(width, 2 * width + heads))
         self.output = nn.Linear(width, width)
+        if global_context:
+            self.global_heads = min(4, heads)
+            self.global_head_width = width // self.global_heads
+            self.global_norm = nn.LayerNorm(width)
+            self.global_qkv = nn.Linear(width, 3 * width)
+            self.global_adj_bias = nn.Parameter(torch.zeros(2, self.global_heads))
+            self.global_out = nn.Linear(width, width)
+            nn.init.zeros_(self.global_out.weight)
+            nn.init.zeros_(self.global_out.bias)
         self.ff_norm = nn.LayerNorm(width)
         self.ff_in = nn.Linear(width, 4 * width)
         self.ff_out = nn.Linear(2 * width, width)
@@ -49,6 +129,15 @@ class GraphLayer(nn.Module):
         weights = logits.masked_fill(~attend.unsqueeze(-1), -torch.inf).softmax(dim=-2)
         message = (weights.unsqueeze(-1) * values).sum(dim=-3).flatten(-2)
         nodes = nodes + self.output(message)
+        if self.global_context:
+            g_shape = (*nodes.shape[:-1], self.global_heads, self.global_head_width)
+            gq, gk, gv = (x.reshape(g_shape) for x in self.global_qkv(self.global_norm(nodes)).chunk(3, dim=-1))
+            g_logits = (gq.unsqueeze(-3) * gk.unsqueeze(-4)).sum(dim=-1) / sqrt(self.global_head_width)
+            g_logits = g_logits + self.global_adj_bias[adjacency.long()]
+            g_attend = (active.unsqueeze(-2) & active.unsqueeze(-1)) | diagonal
+            g_weights = g_logits.masked_fill(~g_attend.unsqueeze(-1), -torch.inf).softmax(dim=-2)
+            g_message = (g_weights.unsqueeze(-1) * gv.unsqueeze(-4)).sum(dim=-3).flatten(-2)
+            nodes = nodes + self.global_out(g_message)
         gate, value = self.ff_in(self.ff_norm(nodes)).chunk(2, dim=-1)
         nodes = (nodes + self.ff_out(F.silu(gate) * value)).masked_fill(~active.unsqueeze(-1), 0.0)
         messages = self.edge_sender(nodes).unsqueeze(-2) + self.edge_receiver(nodes).unsqueeze(-3)
@@ -57,17 +146,29 @@ class GraphLayer(nn.Module):
 
 
 class GraphFormer(nn.Module):
-    def __init__(self, node_features=24, edge_features=18, width=256, heads=8, layers=3):
+    def __init__(self, node_features=24, edge_features=18, width=256, heads=8, layers=3, *,
+                 global_context=False, vertical_context=False):
         super().__init__()
         if width % heads:
             raise ValueError("GraphFormer width must be divisible by its number of heads")
+        self.vertical_context = vertical_context
         self.embed_nodes = nn.Linear(node_features, width)
         self.embed_edges = nn.Linear(edge_features, width)
-        self.layers = nn.ModuleList(GraphLayer(width, heads) for _ in range(layers))
+        if vertical_context:
+            self.embed_vertical = nn.Sequential(
+                nn.Linear(VERTICAL_CONTEXT_DIM, width),
+                nn.SiLU(),
+                nn.Linear(width, width),
+            )
+            nn.init.zeros_(self.embed_vertical[-1].weight)
+            nn.init.zeros_(self.embed_vertical[-1].bias)
+        self.layers = nn.ModuleList(GraphLayer(width, heads, global_context=global_context) for _ in range(layers))
 
-    def forward(self, node_features, edge_features, adjacency, active):
+    def forward(self, node_features, edge_features, adjacency, active, *, vertical_features=None):
         adjacency = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2)
         nodes = self.embed_nodes(node_features)
+        if self.vertical_context and vertical_features is not None:
+            nodes = nodes + self.embed_vertical(vertical_features)
         edges = self.embed_edges(edge_features).masked_fill(~adjacency.unsqueeze(-1), 0.0)
         for layer in self.layers:
             nodes, edges = layer(nodes, edges, adjacency, active)
@@ -99,10 +200,18 @@ class Policy:
 
 
 class Actor(nn.Module):
-    def __init__(self, width=256, *, equivariant_actor=False, **architecture):
+    def __init__(self, width=256, *, equivariant_actor=False, decoupled_altitude=False,
+                 vertical_context=False, global_context=False, policy_refinement=False,
+                 use_selected_altitude=True, **architecture):
         super().__init__()
         self.equivariant_actor = equivariant_actor
-        self.encoder = GraphFormer(width=width, **architecture)
+        self.decoupled_altitude = bool(decoupled_altitude)
+        self.vertical_context = bool(vertical_context)
+        self.global_context = bool(global_context)
+        self.policy_refinement = bool(policy_refinement)
+        self.use_selected_altitude = bool(use_selected_altitude)
+        self.encoder = GraphFormer(width=width, global_context=self.global_context,
+                                   vertical_context=self.vertical_context, **architecture)
         self.router = nn.Linear(width, 4)
         self.speed = nn.Linear(width, 2)
         self.altitude = nn.Linear(width, 3)
@@ -114,6 +223,36 @@ class Actor(nn.Module):
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
             nn.init.constant_(head.bias[2:3], 7.9)
+        if self.vertical_context:
+            self.vertical_to_router = nn.Linear(VERTICAL_CONTEXT_DIM, 4)
+            self.vertical_to_altitude = nn.Linear(VERTICAL_CONTEXT_DIM, 3)
+            for head in (self.vertical_to_router, self.vertical_to_altitude):
+                nn.init.zeros_(head.weight)
+                nn.init.zeros_(head.bias)
+        if self.policy_refinement:
+            self.action_refine = nn.Sequential(
+                nn.LayerNorm(width),
+                nn.Linear(width, width),
+                nn.SiLU(),
+                nn.Linear(width, width),
+            )
+            nn.init.zeros_(self.action_refine[-1].weight)
+            nn.init.zeros_(self.action_refine[-1].bias)
+
+    @property
+    def architecture_config(self):
+        cfg = {}
+        if self.decoupled_altitude:
+            cfg["decoupled_altitude"] = True
+        if self.vertical_context:
+            cfg["vertical_context"] = True
+            if not self.use_selected_altitude:
+                cfg["use_selected_altitude"] = False
+        if self.global_context:
+            cfg["global_context"] = True
+        if self.policy_refinement:
+            cfg["policy_refinement"] = True
+        return cfg
 
     @staticmethod
     def _warmstart(head, edges):
@@ -122,36 +261,76 @@ class Actor(nn.Module):
         rho = F.softplus(0.5 * (penalty + penalty.transpose(-2, -3))).squeeze(-1) + 0.1
         return dual, rho
 
-    def forward(self, node_features, edge_features, adjacency, active, temperature=1.0, *, deterministic=False,
-                sampling_temperature=1.0, detach_coordination=False):
-        if self.equivariant_actor:
-            mirror_nodes, mirror_edges = mirror_observations(node_features, edge_features)
-            node_features = torch.cat((node_features, mirror_nodes))
-            edge_features = torch.cat((edge_features, mirror_edges))
-            adjacency = torch.cat((adjacency, adjacency))
-            active = torch.cat((active, active))
-        nodes, edges = self.encoder(node_features, edge_features, adjacency, active)
-        logits = self.router(nodes)
-        speed = self.speed(nodes).tanh()
-        altitude = self.altitude(nodes).softmax(-1) @ nodes.new_tensor([-1.0, 0.0, 1.0])
-        raw_heading = self.heading(nodes).squeeze(-1).tanh()
+    def _single_forward(self, node_features, edge_features, adjacency, active, *, detach_coordination=False):
+        vctx = (vertical_layer_context(node_features, edge_features, adjacency, active,
+                                       use_selected_altitude=self.use_selected_altitude)
+                if self.vertical_context else None)
+        nodes, edges = self.encoder(node_features, edge_features, adjacency, active, vertical_features=vctx)
+        policy_nodes = ((nodes + self.action_refine(nodes)).masked_fill(~active.unsqueeze(-1), 0.0)
+                        if self.policy_refinement else nodes)
+        logits = self.router(policy_nodes)
+        speed = self.speed(policy_nodes).tanh()
+        alt_logits = self.altitude(policy_nodes)
+        if self.vertical_context:
+            logits = logits + self.vertical_to_router(vctx)
+            alt_logits = alt_logits + self.vertical_to_altitude(vctx)
+        altitude = None if self.decoupled_altitude else (alt_logits.softmax(-1) @ nodes.new_tensor([-1.0, 0.0, 1.0]))
+        raw_heading = self.heading(policy_nodes).squeeze(-1).tanh()
         coordination_edges = edges.detach() if detach_coordination else edges
         coordination_nodes = nodes.detach() if detach_coordination else nodes
         dual, rho = self._warmstart(self.consensus, coordination_edges)
         altitude_dual, altitude_rho = self._warmstart(self.altitude_consensus, coordination_edges)
         willingness = F.softplus(self.willingness(coordination_nodes).squeeze(-1)) + 1e-3
+        return logits, speed, alt_logits, altitude, raw_heading, dual, rho, willingness, altitude_dual, altitude_rho
+
+    def forward(self, node_features, edge_features, adjacency, active, temperature=1.0, *, deterministic=False,
+                sampling_temperature=1.0, detach_coordination=False):
         speed_warm_dual = altitude_warm_dual = None
         if self.equivariant_actor:
-            def combine(value, sign):
-                original, mirror = value.chunk(2, dim=0)
-                return (original + sign * mirror) * 0.5
+            mirror_nodes, mirror_edges = mirror_observations(node_features, edge_features)
+            if self.training:
+                outputs = self._single_forward(
+                    torch.cat((node_features, mirror_nodes)),
+                    torch.cat((edge_features, mirror_edges)),
+                    torch.cat((adjacency, adjacency)),
+                    torch.cat((active, active)),
+                    detach_coordination=detach_coordination,
+                )
+                def combine(value, sign):
+                    original, mirror = value.chunk(2, dim=0)
+                    return (original + sign * mirror) * 0.5
+            else:
+                orig_out = self._single_forward(node_features, edge_features, adjacency, active,
+                                                detach_coordination=detach_coordination)
+                mir_out = self._single_forward(mirror_nodes, mirror_edges, adjacency, active,
+                                               detach_coordination=detach_coordination)
+                outputs = tuple(
+                    None if a is None else (a, b) for a, b in zip(orig_out, mir_out, strict=True)
+                )
+                def combine(pair, sign):
+                    original, mirror = pair
+                    return (original + sign * mirror) * 0.5
 
-            logits, speed, altitude, rho, willingness, altitude_rho = (
-                combine(value, 1) for value in (logits, speed, altitude, rho, willingness, altitude_rho)
+            logits, speed, alt_logits, altitude, raw_heading, dual, rho, willingness, altitude_dual, altitude_rho = outputs
+            logits, speed, rho, willingness, altitude_rho = (
+                combine(value, 1) for value in (logits, speed, rho, willingness, altitude_rho)
             )
+            if self.decoupled_altitude:
+                alt_logits = combine(alt_logits, 1)
+                altitude = decode_decoupled_altitude(alt_logits)
+            else:
+                altitude = combine(altitude, 1)
+                alt_logits = combine(alt_logits, 1)
             speed_warm_dual = combine(dual, 1)
             altitude_warm_dual = combine(altitude_dual, 1)
             raw_heading, dual, altitude_dual = (combine(value, -1) for value in (raw_heading, dual, altitude_dual))
+        else:
+            (logits, speed, alt_logits, altitude, raw_heading, dual, rho, willingness,
+             altitude_dual, altitude_rho) = self._single_forward(
+                node_features, edge_features, adjacency, active, detach_coordination=detach_coordination,
+            )
+            if self.decoupled_altitude:
+                altitude = decode_decoupled_altitude(alt_logits)
         deadband_heading = torch.where(raw_heading.abs() >= 0.05, raw_heading, 0.0)
         heading = raw_heading + (deadband_heading - raw_heading).detach()
         if self.training and not deterministic:
@@ -159,8 +338,11 @@ class Actor(nn.Module):
             mode = F.gumbel_softmax(sampling_logits, tau=temperature, hard=True)
         else:
             mode = F.one_hot(logits.argmax(dim=-1), num_classes=4).to(logits.dtype)
-        return Policy(logits, mode, speed, altitude, heading, dual, rho, willingness, altitude_dual, altitude_rho,
-                      speed_warm_dual, altitude_warm_dual)
+        policy = Policy(logits, mode, speed, altitude, heading, dual, rho, willingness, altitude_dual, altitude_rho,
+                        speed_warm_dual, altitude_warm_dual)
+        if self.decoupled_altitude:
+            policy._altitude_logits = alt_logits
+        return policy
 
 
 class Critic(nn.Module):

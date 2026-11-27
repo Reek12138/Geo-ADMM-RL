@@ -2433,6 +2433,172 @@ def test_zero_proposal_distill_teacher_eliminates_proximal_echo_micro_nudges():
     assert clean_cmd[0, :, 1].abs().max().item() < 0.04
 
 
+def test_v3_decoupled_altitude_prevents_half_layer_sign_cancellation_and_trains_sign():
+    from models.graphformer import decode_decoupled_altitude
+    from train.td3 import _projection_loss
+
+    # Uncertain direction [down=+1.8, stay=-2.0, up=+2.0]: old softmax collapses to +0.098, decoupled commits >0.95!
+    logits = torch.tensor([[[1.8, -2.0, 2.0], [2.0, -2.0, 1.8], [-3.0, 0.0, 0.0]]], requires_grad=True)
+    old = logits.softmax(-1) @ logits.new_tensor([-1.0, 0.0, 1.0])
+    new = decode_decoupled_altitude(logits)
+    assert old[0, 0].abs().item() < 0.15 and new[0, 0].item() > 0.95
+    assert old[0, 1].abs().item() < 0.15 and new[0, 1].item() < -0.95
+    torch.testing.assert_close(new[0, 2], torch.tensor(0.5), atol=1e-5, rtol=1e-5)
+
+    # Even when magnitude overshoots a partial-layer target (+0.5), sign BCE keeps dir_margin positive.
+    alt_logits = torch.tensor([[[0.0, -3.0, 0.1]]], requires_grad=True)
+    pol = SimpleNamespace(
+        logits=torch.zeros(1, 1, 4, requires_grad=True),
+        speed=torch.zeros(1, 1, 2, requires_grad=True),
+        altitude=decode_decoupled_altitude(alt_logits),
+        heading=torch.zeros(1, 1, requires_grad=True),
+        _altitude_logits=alt_logits,
+    )
+    teacher = torch.tensor([[[0.0, 0.5, 0.0]]])
+    mask = torch.ones(1, 1, dtype=torch.bool)
+    loss = _projection_loss(pol, teacher, mask)
+    loss.backward()
+    # Gradient w.r.t. l_up should be negative (pushing l_up UP) and w.r.t. l_down positive (pushing l_down DOWN).
+    assert alt_logits.grad[0, 0, 2].item() < 0 and alt_logits.grad[0, 0, 0].item() > 0
+
+
+def test_v3_vertical_context_is_mirror_even_permutation_equivariant_and_detects_occupied_layers():
+    from models.graphformer import VERTICAL_CONTEXT_DIM, mirror_observations, vertical_layer_context
+
+    # Ego 0 at alt=0 (sel_alt=+0.5 climbing); neighbor 1 at alt=+1.0 (sel=+1.0), neighbor 2 at alt=-2.0 (sel=-2.0)
+    nodes = torch.zeros(1, 3, 24)
+    nodes[0, :, 0] = torch.tensor([0.8, 0.75, 0.85])
+    nodes[0, :, 4] = torch.tensor([0.5, 0.0, 0.0])  # ego 0 is climbing
+    nodes[0, :, 5] = torch.tensor([0.3, -0.2, 0.1])  # odd heading sin
+    nodes[0, :, 7] = torch.tensor([0.6, 0.4, 0.8])
+    nodes[0, :, 8] = torch.tensor([1.0, 0.0, 1.0])
+    nodes[0, :, 9] = torch.tensor([-0.4, 0.5, -0.1])  # odd cross-track
+    edges = torch.zeros(1, 3, 3, 18)
+    edges[0, 0, 1, 2] = 1.0    # nbr 1 at +1 layer
+    edges[0, 0, 1, 13] = 0.5   # sel_1 - sel_0 = 1.0 - 0.5 = +0.5 -> rel_tgt = +1.0
+    edges[0, 0, 2, 2] = -2.0   # nbr 2 at -2 layer
+    edges[0, 0, 2, 13] = -2.5  # sel_2 - sel_0 = -2.0 - 0.5 = -2.5 -> rel_tgt = -2.0
+    edges[0, 0, 1, 8] = -0.1   # horizontal overlap!
+    edges[0, 0, 2, 8] = -0.05  # horizontal overlap!
+    edges[0, :, :, 1] = 0.25   # odd cross-pos
+    edges[0, :, :, 4] = -0.3   # odd cross-vel
+    adj = torch.tensor([[[False, True, True], [True, False, False], [True, False, False]]])
+    active = torch.ones(1, 3, dtype=torch.bool)
+    ctx = vertical_layer_context(nodes, edges, adj, active)
+    assert ctx.shape == (1, 3, VERTICAL_CONTEXT_DIM) and torch.isfinite(ctx).all()
+    # Ego 0 sees +1 layer (index 3 in [-2,-1,0,+1,+2]) and -2 layer (index 0) occupied, while -1 (index 1) is free!
+    count_tgt = ctx[0, 0, :5]
+    assert count_tgt[3].item() > 0.2 and count_tgt[0].item() > 0.2 and count_tgt[1].item() == 0.0
+    # Mirror invariance must be EXACT (0.0 error).
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    m_ctx = vertical_layer_context(m_nodes, m_edges, adj, active)
+    torch.testing.assert_close(ctx, m_ctx, atol=0.0, rtol=0.0)
+    # Permutation equivariance must be EXACT.
+    perm = torch.tensor([2, 0, 1])
+    p_ctx = vertical_layer_context(nodes[:, perm], edges[:, perm][:, :, perm], adj[:, perm][:, :, perm], active[:, perm])
+    torch.testing.assert_close(p_ctx, ctx[:, perm], atol=1e-6, rtol=1e-6)
+
+
+def test_v3_actor_warm_starts_from_legacy_checkpoint_and_is_exactly_mirror_equivariant(tmp_path):
+    from dataclasses import fields
+    from eval.bluesky_pair import _load
+    from models.graphformer import mirror_observations
+    from train.td3 import TD3
+
+    torch.manual_seed(41)
+    legacy = Actor(width=32, equivariant_actor=True)
+    # Warm-start v3 (without decoupled_altitude first) must match legacy outputs BIT-FOR-BIT due to zero-init!
+    v3_same_alt = dict(vertical_context=True, global_context=True, policy_refinement=True)
+    learner_same = TD3(device="cpu", width=32, actor_state=legacy.state_dict(),
+                       equivariant_actor=True, actor_architecture=v3_same_alt)
+    nodes = torch.randn(2, 5, 24)
+    edges = torch.randn(2, 5, 5, 18)
+    adj = torch.tensor([[
+        [False, True, False, False, False],
+        [True, False, True, False, False],
+        [False, True, False, False, False],
+        [False, False, False, False, True],
+        [False, False, False, True, False],
+    ]] * 2)
+    active = torch.tensor([[True, True, True, True, False], [True, True, True, True, True]])
+    legacy.eval()
+    learner_same.actor.eval()
+    out_legacy = legacy(nodes, edges, adj, active, deterministic=True)
+    out_v3_init = learner_same.actor(nodes, edges, adj, active, deterministic=True)
+    torch.testing.assert_close(out_v3_init.logits, out_legacy.logits, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(out_v3_init.altitude, out_legacy.altitude, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(out_v3_init.heading, out_legacy.heading, atol=1e-6, rtol=1e-6)
+
+    # Full v3 (all 4 upgrades) warm-starts from legacy, saves/reloads via _load, and has 0.0 mirror error!
+    v3_full = dict(decoupled_altitude=True, vertical_context=True, global_context=True, policy_refinement=True)
+    learner = TD3(device="cpu", width=32, actor_state=legacy.state_dict(),
+                  equivariant_actor=True, actor_architecture=v3_full)
+    # Perturb the zero-init v3 weights so every new branch actively participates in the mirror test!
+    with torch.no_grad():
+        for name, param in learner.actor.named_parameters():
+            if any(k in name for k in ("embed_vertical", "global_", "vertical_to_", "action_refine")):
+                param.normal_(0.0, 0.1)
+    ckpt = tmp_path / "v3.pt"
+    torch.save({
+        "width": 32, "equivariant_actor": True,
+        "actor_architecture": learner.actor.architecture_config,
+        "actor": learner.actor.state_dict(),
+        "observation_profile": {"selected_altitude_observation": True},
+    }, ckpt)
+    reloaded = _load(ckpt, torch.device("cpu"))
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    one = reloaded(nodes, edges, adj, active, deterministic=True)
+    two = reloaded(m_nodes, m_edges, adj, active, deterministic=True)
+    odd = {"heading", "dual", "altitude_dual"}
+    for member in fields(one):
+        a, b = getattr(one, member.name), getattr(two, member.name)
+        err = (a + b if member.name in odd else a - b).abs().max().item()
+        assert err == 0.0, f"Mirror error on {member.name}: {err}"
+    assert ((one.mode.argmax(-1) != two.mode.argmax(-1)) & active).sum().item() == 0
+
+    # Also verify global_context propagates signal across disconnected components when non-zero!
+    reloaded.eval()
+    nodes2 = nodes.clone()
+    nodes2[0, 3, 0] += 5.0  # component {3, 4}, NOT adjacent to component {0, 1, 2}
+    out_orig = reloaded(nodes, edges, adj, active, deterministic=True)
+    out_pert = reloaded(nodes2, edges, adj, active, deterministic=True)
+    assert (out_orig.logits[0, 0] - out_pert.logits[0, 0]).abs().max().item() > 1e-4
+
+
+def test_hold_act_balanced_projection_prevents_hold_flooding_without_hdg_blowup():
+    from train.td3 import _projection_loss
+
+    # 20 HOLD labels (loss ~0), 10 ALT labels (wrong), 1 rare HDG outlier (wrong):
+    # hold_act_balanced must give ALT+HDG 50% total routing weight (preventing 20:11 HOLD flooding),
+    # while keeping HDG at its natural 1/11 share inside ACT (unlike 4-class balanced which blows HDG up to 25%!).
+    n = 31
+    logits = torch.zeros(1, n, 4, requires_grad=True)
+    with torch.no_grad():
+        logits[0, :20, 0] = 10.0   # 20 easy HOLD
+        logits[0, 20:30, 0] = 6.0  # 10 ALT misclassified as HOLD
+        logits[0, 30, 0] = 6.0     # 1 rare HDG misclassified as HOLD
+    teacher = torch.zeros(1, n, 3)
+    teacher[0, 20:30, 1] = 1.0
+    teacher[0, 30, 2] = 0.8
+    mask = torch.ones(1, n, dtype=torch.bool)
+    pol = SimpleNamespace(
+        logits=logits,
+        speed=torch.zeros(1, n, 2),
+        altitude=torch.zeros(1, n),
+        heading=torch.zeros(1, n),
+    )
+    loss_ha = _projection_loss(pol, teacher, mask, hold_act_balanced=True)
+    grad_ha, = torch.autograd.grad(loss_ha, logits)
+    loss_bal = _projection_loss(pol, teacher, mask, balanced=True)
+    grad_bal, = torch.autograd.grad(loss_bal, logits)
+    # In hold_act_balanced, per-sample gradient on ALT == per-sample gradient on HDG (no 10x HDG blowup!).
+    torch.testing.assert_close(grad_ha[0, 20, 2], grad_ha[0, 30, 3], atol=1e-5, rtol=1e-5)
+    # Whereas 4-class balanced blows up the single HDG outlier ~10x stronger than each ALT sample!
+    assert grad_bal[0, 30, 3].abs().item() > 8.0 * grad_bal[0, 20, 2].abs().item()
+
+
+
+
 
 
 

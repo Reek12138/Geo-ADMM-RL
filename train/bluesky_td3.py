@@ -133,6 +133,8 @@ def _save(learner, args, decision, totals, filename):
     }
     if state["equivariant_actor"]:
         state["admm_warmstart_reflection"] = "even"
+    if learner.actor.architecture_config:
+        state["actor_architecture"] = dict(learner.actor.architecture_config)
     if learner.collision_heads is not None:
         state["collision_critic"] = learner.collision_state()
     if learner.raw_value_heads is not None:
@@ -822,14 +824,33 @@ def train(args, *, monitor=None):
     anchor = torch.load(args.anchor, map_location=device, weights_only=True) if args.anchor else None
     if anchor is not None and anchor["width"] != args.width:
         raise ValueError("Anchor checkpoint and learner widths differ")
+    prev_arch = dict(source.get("actor_architecture", {})) if source else {}
+    v3_all = bool(getattr(args, "v3_architecture", False))
+
+    def _arch_flag(name):
+        value = getattr(args, name, None)
+        if value is not None:
+            return bool(value)
+        return True if v3_all else bool(prev_arch.get(name, False))
+
+    actor_architecture = {}
+    for flag in ("decoupled_altitude", "vertical_context", "global_context", "policy_refinement"):
+        if _arch_flag(flag):
+            actor_architecture[flag] = True
+    if actor_architecture.get("vertical_context") and not profile.selected_altitude_observation:
+        actor_architecture["use_selected_altitude"] = False
+    anchor_architecture = dict(anchor.get("actor_architecture", {})) if anchor else {}
     learner = TD3(device=device, width=args.width, actor_state=source["actor"] if source else None,
                   equivariant_actor=args.equivariant_actor,
+                  actor_architecture=actor_architecture,
+                  anchor_architecture=anchor_architecture,
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
                   dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
                   actor_dense_risk=actor_dense_risk, actor_overlap_risk=actor_overlap_risk,
                   balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
+                  hold_act_balanced_projection=getattr(args, "hold_act_balanced_projection", False),
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   condition_raw_critic=condition_raw_critic,
@@ -927,6 +948,16 @@ def build_parser():
     parser.add_argument("--freeze-actor-router", action="store_true",
                         help="Keep the actor's action routing head fixed during training")
     parser.add_argument("--equivariant-actor", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--v3-architecture", action="store_true",
+                        help="Enable all 4 v3 actor upgrades: decoupled altitude, 5-layer vertical context, global context attention, and policy refinement")
+    parser.add_argument("--decoupled-altitude", action=argparse.BooleanOptionalAction, default=None,
+                        help="Decode altitude via committed direction * magnitude instead of sign-cancelling 3-bin expectation")
+    parser.add_argument("--vertical-context", action=argparse.BooleanOptionalAction, default=None,
+                        help="Extract 5-layer vertical occupancy, smooth tie-break ranks, and autopilot commitment features inside the actor")
+    parser.add_argument("--global-context", action=argparse.BooleanOptionalAction, default=None,
+                        help="Add zero-initialized active-aircraft global self-attention inside each actor GraphLayer")
+    parser.add_argument("--policy-refinement", action=argparse.BooleanOptionalAction, default=None,
+                        help="Add a zero-initialized nonlinear MLP residual before the actor policy heads")
     parser.add_argument("--resume", type=Path, help="Resume counters and optimizer with fresh simulator and replay")
     parser.add_argument("--anchor", type=Path)
     parser.add_argument("--anchor-weight", type=float, default=0.0)
@@ -1022,6 +1053,8 @@ def build_parser():
                         help="Compute the equivariant teacher from zero speed/altitude proposals and zero layer margin to eliminate proximal-echo micro-nudges")
     parser.add_argument("--balanced-projection-loss", action="store_true",
                         help="Macro-average projection classification and regression losses equally across present action modes")
+    parser.add_argument("--hold-act-balanced-projection", action="store_true",
+                        help="Weight HOLD vs non-HOLD (ACT) routing losses equally 50/50 without amplifying rare HDG outliers inside ACT")
     parser.add_argument("--intervention-penalty", type=float, default=0.05,
                         help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
     parser.add_argument("--critic-huber-beta", type=float, default=1.0,
