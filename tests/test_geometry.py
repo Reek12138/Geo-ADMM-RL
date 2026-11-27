@@ -2622,6 +2622,281 @@ def test_coordination_dual_reg_and_actor_risk_vertical_margin():
     assert (g_ad[adj] > 0).all()
 
 
+def test_distillation_annealing_and_actor_q_takeover_schedule():
+    from models.graphformer import TwinCritic
+    from train.td3 import Rollout, TD3
+
+    learner = TD3(
+        device="cpu", width=32, equivariant_actor=True,
+        projection_weight=1.0, projection_weight_final=0.2, projection_decay_updates=100,
+        actor_q_weight=0.10, actor_q_weight_final=0.40, actor_q_ramp_updates=100,
+        condition_raw_critic=True, raw_q_weight=0.35, critic_warmup_updates=20,
+    )
+    learner.anchor_start_update = 20
+    # During critic warmup (updates <= 20), both schedules hold their initial values.
+    learner.updates = 0
+    assert learner.current_projection_weight == pytest.approx(1.0)
+    assert learner.current_actor_q_weight == pytest.approx(0.10)
+    learner.updates = 20
+    assert learner.current_projection_weight == pytest.approx(1.0)
+    assert learner.current_actor_q_weight == pytest.approx(0.10)
+    # At exact midpoint (20 + 50 = 70), cosine interpolation hits the exact average.
+    learner.updates = 70
+    assert learner.current_projection_weight == pytest.approx(0.60, abs=1e-6)
+    assert learner.current_actor_q_weight == pytest.approx(0.25, abs=1e-6)
+    # At and past completion (updates >= 120), both hold their final values.
+    learner.updates = 120
+    assert learner.current_projection_weight == pytest.approx(0.20)
+    assert learner.current_actor_q_weight == pytest.approx(0.40)
+    learner.updates = 250
+    assert learner.current_projection_weight == pytest.approx(0.20)
+    assert learner.current_actor_q_weight == pytest.approx(0.40)
+
+    # Legacy defaults keep constant weights regardless of update count.
+    legacy = TD3(device="cpu", width=32, projection_weight=1.0, actor_q_weight=0.12)
+    legacy.updates = 5000
+    assert legacy.current_projection_weight == 1.0
+    assert legacy.current_actor_q_weight == 0.12
+
+    # Verify update() runs cleanly with condition_raw_critic + annealed projection_weight -> 0.0
+    # and keeps TwinCritic state_dict keys 100% unchanged for frozen q_audit.py.
+    learner_zero = TD3(
+        device="cpu", width=32, equivariant_actor=True,
+        projection_weight=1.0, projection_weight_final=0.0, projection_decay_updates=10,
+        actor_q_weight=0.10, actor_q_weight_final=0.30, actor_q_ramp_updates=10,
+        condition_raw_critic=True, raw_q_weight=0.35, critic_warmup_updates=0,
+    )
+    learner_zero.updates = 11  # triggers actor update on updates=12 with current_projection_weight == 0.0
+    B, N = 4, 4
+    nodes = torch.randn(B, N, 24)
+    edges = torch.randn(B, N, N, 18)
+    adj = ~torch.eye(N, dtype=torch.bool).unsqueeze(0).expand(B, -1, -1)
+    active = torch.ones(B, N, dtype=torch.bool)
+    pos = torch.randn(B, N, 3) * 1000.0
+    pos[..., 2] = 150.0
+    direc = torch.tensor([1.0, 0.0]).expand(B, N, 2).clone()
+    spd = torch.full((B, N), 180.0)
+    zero = torch.zeros(B, N)
+    phys = (pos, direc, spd, zero, spd, spd, pos[..., 2])
+    batch = Rollout(
+        graph=(nodes, edges, adj, active),
+        action=torch.zeros(B, N, 7),
+        reward=torch.zeros(B, N),
+        next_graph=(nodes, edges, adj, active),
+        terminal=torch.zeros(B, N, dtype=torch.bool),
+        teacher=torch.zeros(B, N, 3),
+        teacher_mask=active,
+        physical=phys,
+        category=torch.zeros(B, dtype=torch.long),
+        unprotected=torch.tensor([False, False, True, True]),
+    )
+    assert learner_zero.current_projection_weight == pytest.approx(0.0)
+    c_loss, a_loss = learner_zero.update(
+        batch,
+        actor_projector=lambda act, p, a, m, c: (act[..., 4:], m),
+    )
+    assert torch.isfinite(c_loss) and a_loss is not None and torch.isfinite(a_loss)
+    critic_check = TwinCritic(width=32, action_features=7)
+    critic_check.load_state_dict(learner_zero.critic.state_dict())
+
+
+def test_density_gated_lnav_heading_penalty_releases_vertically_saturated_conflicts():
+    from models.graphformer import mirror_observations
+    from train.td3 import _navigation_loss
+
+    # World 0: 3-aircraft converging on-route crossing (overlap_degree == 2 <= 3).
+    # World 1: 6-aircraft converging on-route crossing (overlap_degree == 5 > 3, exceeds 4 vertical layers!).
+    B, N = 2, 6
+    nodes = torch.zeros(B, N, 24)
+    nodes[..., 6] = 1.0  # cos(heading_error) == 1.0 (aligned)
+    nodes[..., 8] = 1.0  # LNAV == 1 (on-route)
+    edges = torch.zeros(B, N, N, 18)
+    edges[..., 8] = -0.1  # inside horizontal conflict cylinder (<= 0.05)
+    active = torch.zeros(B, N, dtype=torch.bool)
+    active[0, :3] = True
+    active[1, :6] = True
+    eye = torch.eye(N, dtype=torch.bool)
+    adj = active.unsqueeze(-1) & active.unsqueeze(-2) & ~eye.unsqueeze(0)
+
+    pos = torch.zeros(B, N, 3)
+    direc = torch.tensor([1.0, 0.0]).expand(B, N, 2).clone()
+    spd = torch.full((B, N), 180.0)
+    zero = torch.zeros(B, N)
+    phys = (pos, direc, spd, zero, spd, spd, zero)
+
+    logits_raw = torch.zeros(B, N, 4)
+    logits_raw[..., 3] = 2.0  # high HDG probability on all aircraft
+
+    def hdg_grad(max_overlap):
+        logits = logits_raw.clone().requires_grad_(True)
+        pol = SimpleNamespace(logits=logits, heading=torch.zeros(B, N))
+        loss = _navigation_loss(
+            pol, (nodes, edges, adj, active), phys, safe_weight=0.0,
+            lnav_heading_penalty=0.8, lnav_heading_max_overlap_degree=max_overlap,
+        )
+        grad, = torch.autograd.grad(loss, logits)
+        return loss.item(), grad
+
+    loss_uncond, g_uncond = hdg_grad(0)
+    loss_gated, g_gated = hdg_grad(3)
+    # Legacy (0): both 3-ac and 6-ac clusters receive positive gradient suppressing HDG logit.
+    assert g_uncond[0, :3, 3].min().item() > 0.0
+    assert g_uncond[1, :6, 3].min().item() > 0.0
+    # Gated (3): 3-ac cluster (overlap_degree=2 <= 3) STILL penalized; 6-ac cluster (overlap_degree=5 > 3) released!
+    assert g_gated[0, :3, 3].min().item() > 0.0
+    assert g_gated[1, :6, 3].abs().max().item() == 0.0
+
+    # Mirror invariance: left-right reflection produces identical gated navigation loss.
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    pol_m = SimpleNamespace(logits=logits_raw.clone(), heading=torch.zeros(B, N))
+    loss_mir = _navigation_loss(
+        pol_m, (m_nodes, m_edges, adj, active), phys, safe_weight=0.0,
+        lnav_heading_penalty=0.8, lnav_heading_max_overlap_degree=3,
+    ).item()
+    assert loss_mir == pytest.approx(loss_gated, abs=1e-7)
+
+
+def test_replay_crossing_topology_and_actor_collision_curriculum():
+    from train.td3 import DeviceReplay, Rollout
+
+    def make_replay(**kwargs):
+        rep = DeviceReplay(
+            capacity=300, device="cpu", seed=17, stratified=True,
+            terminal_replay=True, route_counts=True, topology_replay=True, **kwargs,
+        )
+        # 100 transitions per family (0=crossing, 1=head_on, 2=yaw), only 4% collisions (event=2).
+        B, N = 300, 2
+        cats = torch.cat([torch.zeros(100, dtype=torch.long), torch.ones(100, dtype=torch.long),
+                          torch.full((100,), 2, dtype=torch.long)])
+        routes = torch.full((B,), 4, dtype=torch.long)
+        routes[:20] = 6        # 20% of crossing are 6-route
+        routes[100:200] = 2    # head_on
+        routes[200:220] = 8    # 20% of yaw are 8-route
+        events = torch.zeros(B, dtype=torch.long)
+        events[0:4] = 2        # 4% crossing collisions
+        events[100:104] = 2    # 4% head_on collisions
+        events[200:204] = 2    # 4% yaw collisions
+        events[10:20] = 1
+        nodes = torch.zeros(B, N, 24)
+        edges = torch.zeros(B, N, N, 18)
+        adj = torch.zeros(B, N, N, dtype=torch.bool)
+        active = torch.ones(B, N, dtype=torch.bool)
+        pos = torch.zeros(B, N, 3)
+        direc = torch.zeros(B, N, 2)
+        spd = torch.ones(B, N)
+        phys = (pos, direc, spd, spd, spd, spd, spd)
+        rep.append(Rollout(
+            graph=(nodes, edges, adj, active), action=torch.zeros(B, N, 7),
+            reward=torch.zeros(B, N), next_graph=(nodes, edges, adj, active),
+            terminal=torch.zeros(B, N, dtype=torch.bool), teacher=torch.zeros(B, N, 3),
+            teacher_mask=active, physical=phys, category=cats, events=events, route_count=routes,
+        ))
+        return rep
+
+    # 1. Default replay preserves exact legacy family budgets (13, 10, 9 for count=32).
+    rep_default = make_replay()
+    assert rep_default._family_budgets(32) == (13, 10, 9)
+    critic_d, actor_d = rep_default.sample_for_learning(32, update_actor=True)
+    assert (critic_d.category == 0).sum().item() == 13
+    assert (actor_d.category == 0).sum().item() == 13
+
+    # 2. Custom crossing_fraction=0.55, topology_fraction=0.50, actor_collision_fraction=0.25
+    # boosts crossing share, high-route crossing quota, AND injects >=25% collision samples into actor_batch!
+    rep_hard = make_replay(crossing_fraction=0.55, topology_fraction=0.50, actor_collision_fraction=0.25)
+    c_budget, h_budget, y_budget = rep_hard._family_budgets(64)
+    assert c_budget == 35 and c_budget + h_budget + y_budget == 64
+    actor_col_counts, crossing_high_counts = [], []
+    for _ in range(10):
+        cb, ab = rep_hard.sample_for_learning(64, update_actor=True)
+        actor_col_counts.append((ab.events == 2).float().mean().item())
+        crossing_mask = cb.category == 0
+        crossing_high_counts.append((cb.route_count[crossing_mask] >= 6).float().mean().item())
+    assert sum(actor_col_counts) / len(actor_col_counts) >= 0.23
+    assert sum(crossing_high_counts) / len(crossing_high_counts) >= 0.45
+
+
+def test_rl_upgrade_cli_validation_and_plan_b_smoke(tmp_path):
+    from dataclasses import fields
+    import importlib.util
+    from eval.bluesky_pair import _load
+    from models.graphformer import TwinCritic, mirror_observations
+    from train.bluesky_td3 import build_parser, train
+
+    # Validation checks reject mismatched flag pairs.
+    bad_cases = [
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b1"),
+         "--projection-weight", "1.0", "--projection-weight-final", "0.2"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b2"),
+         "--actor-q-weight", "0.1", "--actor-q-ramp-updates", "100"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b3"),
+         "--lnav-heading-max-overlap-degree", "3"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b4"),
+         "--stratified-replay", "--family", "full_mixture", "--actor-collision-replay-fraction", "0.15"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b5"),
+         "--crossing-replay-fraction", "0.5"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "b6"),
+         "--stratified-replay", "--family", "full_mixture", "--topology-replay-fraction", "0.5"],
+    ]
+    for argv in bad_cases:
+        with pytest.raises(ValueError):
+            train(build_parser().parse_args(argv))
+
+    # End-to-end Plan B CPU smoke combining all 3 RL upgrades + v3 architecture + condition_raw_critic.
+    if importlib.util.find_spec("bluesky.rl_gpu") is None:
+        pytest.skip("bluesky.rl_gpu not available in PYTHONPATH")
+    out_dir = tmp_path / "rl_upgrades_smoke"
+    args = build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(out_dir),
+        "--equivariant-actor", "--v3-architecture",
+        "--family", "full_mixture", "--timed-departures", "--envs", "8", "--aircraft", "8",
+        "--width", "32", "--sim-dt", "0.5", "--control-dt", "6.0", "--max-steps", "40",
+        "--decisions", "12", "--warmup", "4", "--updates", "2", "--batch", "8", "--inference-batch", "8",
+        "--replay", "256", "--seed", "777",
+        "--detection-km", "35", "--selected-altitude-observation", "--cross-track-observation",
+        "--admm-k", "2", "--admm-fallback", "0", "--dense-extra-rounds", "1", "--directional-heading",
+        "--batched-layer-search", "--early-layer-search", "--exact-layer-forecast", "--batched-layer-margin", "6",
+        "--admm-communication-period", "12", "--admm-gap-policy", "mpc",
+        "--executed-action-critic", "--projected-target-action", "--projected-actor-ste", "--mirror-replay",
+        "--stratified-replay", "--terminal-replay", "--window-terminal-events", "--topology-replay",
+        "--crossing-replay-fraction", "0.50", "--topology-replay-fraction", "0.50",
+        "--actor-collision-replay-fraction", "0.20",
+        "--return-window", "4", "--multi-step-return", "--unprotected-rollout-fraction", "0.25",
+        "--condition-raw-critic", "--raw-q-weight", "0.35",
+        "--distill-unprotected-projection", "--distill-gap-mpc", "--per-aircraft-distill-feasible",
+        "--equivariant-distill-teacher", "--zero-proposal-distill-teacher", "--hold-act-balanced-projection",
+        "--critic-huber-beta", "45.0", "--actor-q-weight", "0.10", "--actor-q-weight-final", "0.30",
+        "--actor-q-ramp-updates", "8", "--shaped-reward", "--actor-dense-risk", "--actor-overlap-risk",
+        "--raw-risk-weight", "0.85", "--navigation-weight", "1.5", "--safe-navigation-weight", "0.20",
+        "--safe-navigation-min-cross-track", "0.50",
+        "--lnav-heading-penalty", "0.7", "--lnav-heading-max-overlap-degree", "3",
+        "--projection-weight", "1.0", "--projection-weight-final", "0.20", "--projection-decay-updates", "8",
+        "--coordination-weight", "0.02", "--coordination-dual-reg", "0.08",
+        "--critic-warmup-updates", "2", "--log-every", "6",
+    ])
+    train(args)
+    metrics = [json.loads(line) for line in (out_dir / "metrics.jsonl").read_text().splitlines()]
+    assert len(metrics) >= 2
+    assert metrics[-1]["projection_weight"] < 1.0
+    assert metrics[-1]["actor_q_weight"] > 0.10
+    ckpt_path = out_dir / "checkpoint.pt"
+    saved = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    assert "raw_critic" in saved
+    TwinCritic(width=32, action_features=7).load_state_dict(saved["critic"])
+    actor = _load(ckpt_path, torch.device("cpu"))
+    nodes = torch.randn(2, 6, 24)
+    edges = torch.randn(2, 6, 6, 18)
+    adj = ~torch.eye(6, dtype=torch.bool).unsqueeze(0).expand(2, -1, -1)
+    active = torch.ones(2, 6, dtype=torch.bool)
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    one = actor(nodes, edges, adj, active, deterministic=True)
+    two = actor(m_nodes, m_edges, adj, active, deterministic=True)
+    for member in fields(one):
+        a, b = getattr(one, member.name), getattr(two, member.name)
+        err = (a + b if member.name in {"heading", "dual", "altitude_dual"} else a - b).abs().max().item()
+        assert err == 0.0, f"Mirror error on {member.name}: {err}"
+
+
+
 
 
 

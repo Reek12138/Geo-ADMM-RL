@@ -3,7 +3,7 @@
 from collections import deque
 from dataclasses import dataclass, replace
 from copy import deepcopy
-from math import radians
+from math import cos, pi, radians
 
 import torch
 from torch.nn import functional as F
@@ -204,13 +204,22 @@ class DeviceReplay:
 
     def __init__(self, capacity, device, seed, *, stratified=False, terminal_replay=False, collision_labels=False,
                  observed_collision_labels=False, route_counts=False, topology_replay=False, collision_returns=False,
-                 protection_labels=False, successor_geometry=False, gap_labels=False):
+                 protection_labels=False, successor_geometry=False, gap_labels=False,
+                 crossing_fraction=0.4, topology_fraction=0.25, actor_collision_fraction=0.0):
         if capacity <= 0:
             raise ValueError("Replay capacity must be positive")
         if terminal_replay and not stratified:
             raise ValueError("Terminal replay requires family-stratified replay")
         if topology_replay and not stratified:
             raise ValueError("Topology replay requires family-stratified replay")
+        if actor_collision_fraction < 0.0 or actor_collision_fraction > 0.5:
+            raise ValueError("Actor collision replay fraction must be in [0, 0.5]")
+        if actor_collision_fraction > 0.0 and not terminal_replay:
+            raise ValueError("Actor collision replay requires terminal replay")
+        if not 0.1 <= crossing_fraction <= 0.8:
+            raise ValueError("Crossing replay fraction must be in [0.1, 0.8]")
+        if not 0.0 < topology_fraction <= 0.75:
+            raise ValueError("Topology replay fraction must be in (0, 0.75]")
         if (observed_collision_labels or collision_returns) and not collision_labels:
             raise ValueError("Collision horizons require per-step collision labels")
         self.capacity = capacity
@@ -229,10 +238,15 @@ class DeviceReplay:
         self.gap_labels = gap_labels
         self.route_counts = route_counts or topology_replay
         self.topology_replay = topology_replay
+        self.crossing_fraction = float(crossing_fraction)
+        self.topology_fraction = float(topology_fraction)
+        self.actor_collision_fraction = float(actor_collision_fraction)
         if topology_replay:
             self.topology_rng = torch.Generator(device=device).manual_seed(seed + 2)
         if terminal_replay:
             self.event_rng = torch.Generator(device=device).manual_seed(seed + 1)
+        if actor_collision_fraction > 0.0:
+            self.actor_event_rng = torch.Generator(device=device).manual_seed(seed + 3)
 
     @torch.no_grad()
     def append(self, rollout):
@@ -268,10 +282,14 @@ class DeviceReplay:
         self.cursor = (self.cursor + count) % self.capacity
         self.size = min(self.size + count, self.capacity)
 
-    @staticmethod
-    def _family_budgets(count):
-        crossing, opposing = (4 * count + 5) // 10, (3 * count + 5) // 10
-        return crossing, opposing, count - crossing - opposing
+    def _family_budgets(self, count):
+        if self.crossing_fraction == 0.4:
+            crossing, opposing = (4 * count + 5) // 10, (3 * count + 5) // 10
+            return crossing, opposing, count - crossing - opposing
+        crossing = min(count, max(0, int(round(count * self.crossing_fraction))))
+        remaining = count - crossing
+        opposing = remaining // 2
+        return crossing, opposing, remaining - opposing
 
     def _indices(self, count):
         if self.size == 0:
@@ -284,7 +302,7 @@ class DeviceReplay:
                     available = categories == category
                     weights = torch.where(available.any(), available, True).to(torch.float32)
                     selected = torch.multinomial(weights, budget, replacement=True, generator=self.rng)
-                    quota = budget // 4
+                    quota = budget // 4 if self.topology_fraction == 0.25 else min(budget, int(budget * self.topology_fraction))
                     # Retain the near-head-on samples and their random stream.
                     if self.topology_replay and category != 1 and quota:
                         minimum_routes = 6 if category == 0 else 8
@@ -315,6 +333,7 @@ class DeviceReplay:
 
         regular = self._indices(count)
         critic = regular.clone()
+        actor = regular.clone() if (update_actor and self.actor_collision_fraction > 0.0) else regular
         categories, events = (value[:self.size] for value in self.storage[-2:])
         start = 0
         for family, budget in enumerate(self._family_budgets(count)):
@@ -329,8 +348,16 @@ class DeviceReplay:
                     selected = torch.multinomial(weights, quota, replacement=True, generator=self.event_rng)
                     slots = slice(start + (event - 1) * quota, start + event * quota)
                     critic[slots] = torch.where(available, selected, regular[slots])
+            if update_actor and self.actor_collision_fraction > 0.0 and budget >= 2:
+                actor_quota = min(budget, max(1, int(round(budget * self.actor_collision_fraction))))
+                matches = (categories == family) & (events == 2)
+                available = matches.any()
+                weights = torch.where(available, matches, True).to(torch.float32)
+                selected = torch.multinomial(weights, actor_quota, replacement=True, generator=self.actor_event_rng)
+                slots = slice(start, start + actor_quota)
+                actor[slots] = torch.where(available, selected, regular[slots])
             start += budget
-        return self._take(critic), self._take(regular) if update_actor else None
+        return self._take(critic), self._take(actor) if update_actor else None
 
 
 def encode_action(policy, noise=0.0):
@@ -422,8 +449,9 @@ def _collision_target(collision, bootstrap, first_probability, second_probabilit
     return torch.where(collision, 1.0, future_risk)
 
 
-def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_track=0.0, lnav_heading_penalty=0.0):
-    node, _, adjacency, active = graph
+def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_track=0.0, lnav_heading_penalty=0.0,
+                     lnav_heading_max_overlap_degree=0):
+    node, edges, adjacency, active = graph
     heading_error = torch.atan2(node[..., 5], node[..., 6])
     want_heading = (node[..., 8] < 0.5) & (heading_error.abs() > radians(0.25))
     clear = active & ~adjacency.any(dim=-1)
@@ -447,6 +475,11 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
         loss = loss + safe_weight * _active_mean(route + tracking, safe_turn)
     if lnav_heading_penalty > 0.0:
         on_route_conflict = active & ~clear & (node[..., 8] > 0.5)
+        if lnav_heading_max_overlap_degree > 0:
+            # edge[..., 8] is mirror-even normalized horizontal CPA clearance; <= 0.05 covers converging pairs (~6.3 km).
+            overlap_pairs = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2) & (edges[..., 8] <= 0.05)
+            overlap_degree = overlap_pairs.sum(dim=-1)
+            on_route_conflict = on_route_conflict & (overlap_degree <= lnav_heading_max_overlap_degree)
         hdg_prob = policy.logits.softmax(dim=-1)[..., 3]
         loss = loss + lnav_heading_penalty * _active_mean(hdg_prob, on_route_conflict)
     return loss
@@ -587,7 +620,10 @@ class TD3:
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
                  condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
                  safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0,
+                 lnav_heading_max_overlap_degree=0,
                  balanced_projection_loss=False, hold_act_balanced_projection=False,
+                 projection_weight_final=None, projection_decay_updates=0,
+                 actor_q_weight_final=None, actor_q_ramp_updates=0,
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
                  actor_architecture=None, anchor_architecture=None):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
@@ -661,8 +697,13 @@ class TD3:
         self.updates = 0
         self.critic_huber_beta = float(critic_huber_beta)
         self.actor_q_weight = float(actor_q_weight)
+        self.actor_q_weight_final = None if actor_q_weight_final is None else float(actor_q_weight_final)
+        self.actor_q_ramp_updates = int(actor_q_ramp_updates)
+        self.projection_weight_final = None if projection_weight_final is None else float(projection_weight_final)
+        self.projection_decay_updates = int(projection_decay_updates)
         self.safe_navigation_min_cross_track = float(safe_navigation_min_cross_track)
         self.lnav_heading_penalty = float(lnav_heading_penalty)
+        self.lnav_heading_max_overlap_degree = int(lnav_heading_max_overlap_degree)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -707,6 +748,24 @@ class TD3:
             return self.anchor_weight
         fraction = max(0, self.updates - self.anchor_start_update) / self.anchor_decay_updates
         return self.anchor_weight * max(0., 1. - fraction)
+
+    @property
+    def current_projection_weight(self):
+        if self.projection_decay_updates <= 0 or self.projection_weight_final is None:
+            return self.projection_weight
+        progress = min(max(0, self.updates - self.anchor_start_update) / self.projection_decay_updates, 1.0)
+        return self.projection_weight_final + 0.5 * (self.projection_weight - self.projection_weight_final) * (
+            1.0 + cos(pi * progress)
+        )
+
+    @property
+    def current_actor_q_weight(self):
+        if self.actor_q_ramp_updates <= 0 or self.actor_q_weight_final is None:
+            return self.actor_q_weight
+        progress = min(max(0, self.updates - self.anchor_start_update) / self.actor_q_ramp_updates, 1.0)
+        return self.actor_q_weight_final + 0.5 * (self.actor_q_weight - self.actor_q_weight_final) * (
+            1.0 + cos(pi * progress)
+        )
 
     def update(self, batch, *, actor_batch=None, target_projector=None, actor_projector=None, gap_projector=None):
         active = batch.graph[-1]
@@ -812,8 +871,9 @@ class TD3:
                     actor_loss = -_active_mean(objective, active & ~raw_aircraft)
                 else:
                     actor_loss = -_active_mean(objective, active)
-                if self.actor_q_weight != 1.0:
-                    actor_loss = self.actor_q_weight * actor_loss
+                actor_q_w = self.current_actor_q_weight
+                if actor_q_w != 1.0:
+                    actor_loss = actor_q_w * actor_loss
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
@@ -828,10 +888,12 @@ class TD3:
                         policy, batch.graph, batch.physical, self.safe_navigation_weight,
                         safe_min_cross_track=self.safe_navigation_min_cross_track,
                         lnav_heading_penalty=self.lnav_heading_penalty,
+                        lnav_heading_max_overlap_degree=self.lnav_heading_max_overlap_degree,
                     )
                     actor_loss = actor_loss + self.navigation_weight * navigation
-                if self.projection_weight:
-                    actor_loss = actor_loss + self.projection_weight * _projection_loss(
+                proj_w = self.current_projection_weight
+                if proj_w > 0.0:
+                    actor_loss = actor_loss + proj_w * _projection_loss(
                         policy, batch.teacher, batch.teacher_mask,
                         balanced=self.balanced_projection_loss,
                         hold_act_balanced=self.hold_act_balanced_projection,

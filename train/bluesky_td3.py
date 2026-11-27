@@ -213,7 +213,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                           topology_replay=args.topology_replay, collision_returns=collision_returns,
                           protection_labels=bool(args.unprotected_rollout_fraction),
                           successor_geometry=args.projected_target_action,
-                          gap_labels=gap_labels)
+                          gap_labels=gap_labels,
+                          crossing_fraction=getattr(args, "crossing_replay_fraction", 0.4),
+                          topology_fraction=getattr(args, "topology_replay_fraction", 0.25),
+                          actor_collision_fraction=getattr(args, "actor_collision_replay_fraction", 0.0))
     project = partial(protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
                       by_component=args.component_projection, vertical_heading=args.vertical_heading,
                       directional_heading=args.directional_heading, extra_rounds=args.dense_extra_rounds,
@@ -580,6 +583,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 result["recorded_gap_mpc_projection_labels"] = int(gap_mpc_labels_recorded)
             if args.anchor:
                 result["anchor_weight"] = learner.current_anchor_weight
+            if getattr(args, "projection_decay_updates", 0) > 0:
+                result["projection_weight"] = learner.current_projection_weight
+            if getattr(args, "actor_q_ramp_updates", 0) > 0:
+                result["actor_q_weight"] = learner.current_actor_q_weight
             if collision_losses is not None:
                 result["collision_critic_loss"] = float(collision_losses) / max(session_updates, 1)
                 result["collision_critic_updates"] = learner.collision_updates
@@ -732,6 +739,36 @@ def train(args, *, monitor=None):
     lnav_hdg_pen = getattr(args, "lnav_heading_penalty", 0.0)
     if not isfinite(lnav_hdg_pen) or lnav_hdg_pen < 0:
         raise ValueError("LNAV heading penalty must be finite and nonnegative")
+    lnav_max_overlap = getattr(args, "lnav_heading_max_overlap_degree", 0)
+    if lnav_max_overlap < 0 or (lnav_max_overlap > 0 and lnav_hdg_pen <= 0):
+        raise ValueError("LNAV heading overlap degree threshold must be nonnegative and requires --lnav-heading-penalty")
+    proj_final = getattr(args, "projection_weight_final", None)
+    proj_decay = getattr(args, "projection_decay_updates", 0)
+    if proj_decay < 0 or (proj_final is not None and (not isfinite(proj_final) or proj_final < 0)):
+        raise ValueError("Projection weight schedule requires finite nonnegative final weight and decay updates")
+    if (proj_final is not None) != (proj_decay > 0):
+        raise ValueError("Set both --projection-weight-final and positive --projection-decay-updates together")
+    actor_q_final = getattr(args, "actor_q_weight_final", None)
+    actor_q_ramp = getattr(args, "actor_q_ramp_updates", 0)
+    if actor_q_ramp < 0 or (actor_q_final is not None and (not isfinite(actor_q_final) or actor_q_final < 0)):
+        raise ValueError("Actor Q weight schedule requires finite nonnegative final weight and ramp updates")
+    if (actor_q_final is not None) != (actor_q_ramp > 0):
+        raise ValueError("Set both --actor-q-weight-final and positive --actor-q-ramp-updates together")
+    crossing_frac = getattr(args, "crossing_replay_fraction", 0.4)
+    if not isfinite(crossing_frac) or not 0.1 <= crossing_frac <= 0.8:
+        raise ValueError("Crossing replay fraction must be in [0.1, 0.8]")
+    if crossing_frac != 0.4 and not args.stratified_replay:
+        raise ValueError("Custom crossing replay fraction requires --stratified-replay")
+    topology_frac = getattr(args, "topology_replay_fraction", 0.25)
+    if not isfinite(topology_frac) or not 0.0 < topology_frac <= 0.75:
+        raise ValueError("Topology replay fraction must be in (0, 0.75]")
+    if topology_frac != 0.25 and not args.topology_replay:
+        raise ValueError("Custom topology replay fraction requires --topology-replay")
+    actor_col_frac = getattr(args, "actor_collision_replay_fraction", 0.0)
+    if not isfinite(actor_col_frac) or not 0.0 <= actor_col_frac <= 0.5:
+        raise ValueError("Actor collision replay fraction must be in [0, 0.5]")
+    if actor_col_frac > 0.0 and not args.terminal_replay:
+        raise ValueError("Actor collision replay requires --terminal-replay")
     actor_lr = getattr(args, "actor_learning_rate", None)
     if actor_lr is not None and (not isfinite(actor_lr) or actor_lr <= 0):
         raise ValueError("Actor learning rate must be positive and finite")
@@ -853,12 +890,15 @@ def train(args, *, monitor=None):
                   balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
                   hold_act_balanced_projection=getattr(args, "hold_act_balanced_projection", False),
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
+                  projection_weight_final=proj_final, projection_decay_updates=proj_decay,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
                   condition_raw_critic=condition_raw_critic,
                   critic_huber_beta=critic_huber_beta,
                   actor_q_weight=actor_q_weight,
+                  actor_q_weight_final=actor_q_final, actor_q_ramp_updates=actor_q_ramp,
                   safe_navigation_min_cross_track=safe_min_ct,
                   lnav_heading_penalty=lnav_hdg_pen,
+                  lnav_heading_max_overlap_degree=lnav_max_overlap,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -1018,8 +1058,14 @@ def build_parser():
     parser.add_argument("--stratified-replay", action="store_true")
     parser.add_argument("--terminal-replay", action="store_true",
                         help="Reserve part of each family in critic batches for arrival and collision transitions")
+    parser.add_argument("--actor-collision-replay-fraction", type=float, default=0.0,
+                        help="Fraction of each family in actor batches sampled from collision/pre-collision window transitions (requires --terminal-replay)")
     parser.add_argument("--topology-replay", action="store_true",
                         help="Reserve one quarter of crossing and yaw samples for high-route-count topologies")
+    parser.add_argument("--crossing-replay-fraction", type=float, default=0.4,
+                        help="Fraction of stratified replay batches allocated to crossing traffic (default 0.4)")
+    parser.add_argument("--topology-replay-fraction", type=float, default=0.25,
+                        help="Fraction of crossing and yaw replay budgets reserved for high-route topologies (default 0.25)")
     parser.add_argument("--width", type=int, default=256)
     parser.add_argument("--admm-k", type=int, default=0)
     parser.add_argument("--admm-fallback", type=int, default=0)
@@ -1072,6 +1118,10 @@ def build_parser():
                         help="Smooth-L1 transition beta for critic TD errors (large beta learns expected return, not median)")
     parser.add_argument("--actor-q-weight", type=float, default=1.0,
                         help="Weight scaling the critic -Q term in the actor loss relative to distillation and navigation")
+    parser.add_argument("--actor-q-weight-final", type=float, default=None,
+                        help="Optional final actor Q weight for cosine ramp starting after critic warmup")
+    parser.add_argument("--actor-q-ramp-updates", type=int, default=0,
+                        help="Number of learner updates after critic warmup to cosine-ramp actor Q weight")
     parser.add_argument("--window-terminal-events", action="store_true",
                         help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
     parser.add_argument("--family", choices=FAMILIES, default="upstream")
@@ -1123,7 +1173,13 @@ def build_parser():
                         help="Only apply safe-navigation turns inside the conflict graph when |cross_track| >= this fraction of 20 km")
     parser.add_argument("--lnav-heading-penalty", type=float, default=0.0,
                         help="Relative penalty on HDG mode probability for on-route (LNAV=1) aircraft inside the conflict graph")
+    parser.add_argument("--lnav-heading-max-overlap-degree", type=int, default=0,
+                        help="If > 0, only apply --lnav-heading-penalty when horizontally converging neighbor count <= this value (releases HDG in vertically saturated 4-6 ac conflicts)")
     parser.add_argument("--projection-weight", type=float, default=0.0)
+    parser.add_argument("--projection-weight-final", type=float, default=None,
+                        help="Optional final distillation weight for cosine decay starting after critic warmup")
+    parser.add_argument("--projection-decay-updates", type=int, default=0,
+                        help="Number of learner updates after critic warmup to cosine-decay projection weight")
     parser.add_argument("--coordination-weight", type=float, default=0.0,
                         help="Differentiate the continuous projection to train the ADMM warm start")
     parser.add_argument("--coordination-dual-reg", type=float, default=0.0,
