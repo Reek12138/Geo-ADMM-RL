@@ -2597,6 +2597,32 @@ def test_hold_act_balanced_projection_prevents_hold_flooding_without_hdg_blowup(
     assert grad_bal[0, 30, 3].abs().item() > 8.0 * grad_bal[0, 20, 2].abs().item()
 
 
+def test_coordination_dual_reg_and_actor_risk_vertical_margin():
+    pos = torch.tensor([[[-6000.0, 0.0, 91.44], [6000.0, 0.0, 182.88]]])  # exactly 91.44 m (1.0 layer) apart!
+    direc = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    spd = torch.full((1, 2), 180.0)
+    zero = torch.zeros_like(spd)
+    active = torch.ones((1, 2), dtype=torch.bool)
+    adj = torch.tensor([[[False, True], [True, False]]])
+    phys = (pos, direc, spd, zero, spd, spd, pos[..., 2])
+    # With vertical_margin=0.0, 91.44 m gap sits below the 85.44 m band; with +12.0 m, it sits inside the 97.44 m buffer!
+    risk_base = lookahead_risk(phys, active, torch.zeros(1, 2, 3), dense=True, overlap=True, vertical_margin=0.0)
+    risk_buf = lookahead_risk(phys, active, torch.zeros(1, 2, 3), dense=True, overlap=True, vertical_margin=12.0)
+    assert risk_buf.mean().item() > 1.8 * risk_base.mean().item()
+    # dual_reg penalizes blown-up altitude_dual cleanly with finite gradient pulling duals back toward 0.
+    sd = torch.zeros(1, 2, 2, 2, requires_grad=True)
+    ad = torch.full((1, 2, 2, 2), 5.0, requires_grad=True)
+    rho = torch.full((1, 2, 2), 8.0, requires_grad=True)
+    arho = torch.full((1, 2, 2), 8.0, requires_grad=True)
+    mob = torch.ones(1, 2, requires_grad=True)
+    loss_noreg = coordination_loss(torch.zeros(1, 2, 3), phys, adj, active, (sd, rho, mob, ad, arho), 2, 0, dual_reg=0.0)
+    loss_reg = coordination_loss(torch.zeros(1, 2, 3), phys, adj, active, (sd, rho, mob, ad, arho), 2, 0, dual_reg=0.05)
+    assert loss_reg.item() > loss_noreg.item() + 1.0
+    g_ad, = torch.autograd.grad(loss_reg - loss_noreg, ad)
+    assert (g_ad[adj] > 0).all()
+
+
+
 
 
 

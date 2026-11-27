@@ -849,6 +849,7 @@ def train(args, *, monitor=None):
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
                   dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
                   actor_dense_risk=actor_dense_risk, actor_overlap_risk=actor_overlap_risk,
+                  actor_risk_vertical_margin=getattr(args, "actor_risk_vertical_margin", 0.0),
                   balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
                   hold_act_balanced_projection=getattr(args, "hold_act_balanced_projection", False),
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
@@ -869,8 +870,18 @@ def train(args, *, monitor=None):
                   return_steps=args.return_window if args.multi_step_return else 1,
                   coordination_weight=args.coordination_weight,
                   coordination_rounds=(args.admm_k, args.dense_extra_rounds),
-                  coordination_margin=getattr(args, "batched_layer_margin", 0.0))
+                  coordination_margin=getattr(args, "batched_layer_margin", 0.0),
+                  coordination_dual_reg=getattr(args, "coordination_dual_reg", 0.0))
     learner.actor.observation_profile = profile
+    if getattr(args, "reset_coordination_heads", False) and not resume:
+        with torch.no_grad():
+            for net in (learner.actor, learner.target_actor):
+                for head in (net.consensus, net.altitude_consensus):
+                    torch.nn.init.zeros_(head.weight)
+                    torch.nn.init.zeros_(head.bias)
+                    torch.nn.init.constant_(head.bias[2:3], 7.9)
+                torch.nn.init.zeros_(net.willingness.weight)
+                torch.nn.init.zeros_(net.willingness.bias)
     if learner.anchor is not None:
         learner.anchor.equivariant_actor = bool(anchor.get("equivariant_actor", False))
     if args.initialize_critic:
@@ -1101,6 +1112,8 @@ def build_parser():
                         help="Use dense top-3 lookahead risk in the actor loss without altering critic environment rewards")
     parser.add_argument("--actor-overlap-risk", action="store_true",
                         help="Use full horizontal-overlap vertical risk in the actor loss without altering critic environment rewards")
+    parser.add_argument("--actor-risk-vertical-margin", type=float, default=0.0,
+                        help="Extra vertical separation buffer in metres for actor lookahead_risk (e.g. 12.0 shifts 50% band from 85.4 m to 97.4 m)")
     parser.add_argument("--overlap-native", action="store_true")
     parser.add_argument("--audit-frames", action="store_true", help="Audit native BlueSky outcomes each physics frame")
     parser.add_argument("--navigation-weight", type=float, default=0.0)
@@ -1113,6 +1126,10 @@ def build_parser():
     parser.add_argument("--projection-weight", type=float, default=0.0)
     parser.add_argument("--coordination-weight", type=float, default=0.0,
                         help="Differentiate the continuous projection to train the ADMM warm start")
+    parser.add_argument("--coordination-dual-reg", type=float, default=0.0,
+                        help="L2 regularization on ADMM warm-start duals and rho deviation from 5.0 to prevent warm-start blowup")
+    parser.add_argument("--reset-coordination-heads", action="store_true",
+                        help="Re-initialize consensus, altitude_consensus, and willingness heads to clean cold-start defaults after loading --initialize")
     parser.add_argument("--teacher-data", type=Path, nargs="+", default=[])
     parser.add_argument("--teacher-weight", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=82701)

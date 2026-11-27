@@ -171,7 +171,8 @@ def _project_components(action, state, ground_delta, adjacency, members, active,
     return projected, use_speed
 
 
-def coordination_loss(action, physical, adjacency, active, consensus, iterations, extra_rounds, *, vertical_margin=0.0):
+def coordination_loss(action, physical, adjacency, active, consensus, iterations, extra_rounds, *,
+                      vertical_margin=0.0, dual_reg=0.0):
     """Train the continuous warm start against the same constraints as the rollout projector."""
     state = PhysicalState(*physical)
     ground_delta = CAS_DELTA * (state.tas / state.cas.clamp_min(1)).clamp(0.8, 2.0)
@@ -184,7 +185,16 @@ def coordination_loss(action, physical, adjacency, active, consensus, iterations
     layer_gap = layer_shortfall / LAYER
     speed_residual = first.primal_residual / CAS_DELTA
     layer_residual = second.primal_residual / LAYER
-    return (speed_gap.square() + layer_gap.square() + 0.1 * (speed_residual.square() + layer_residual.square())).mean()
+    loss = (speed_gap.square() + layer_gap.square() + 0.1 * (speed_residual.square() + layer_residual.square())).mean()
+    if dual_reg > 0.0 and consensus is not None:
+        speed_dual, rho, _, altitude_dual, altitude_rho = consensus
+        adj_mask = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2)
+        denom = adj_mask.sum().clamp_min(1)
+        sd_pen = (speed_dual.square().sum(dim=-1) * adj_mask).sum() / denom
+        ad_pen = (altitude_dual.square().sum(dim=-1) * adj_mask).sum() / denom
+        rho_pen = (((rho - 5.0).square() + (altitude_rho - 5.0).square()) * adj_mask).sum() / denom
+        loss = loss + dual_reg * (sd_pen + ad_pen + 0.05 * rho_pen)
+    return loss
 
 
 def protected_command(action, state, adjacency, active, consensus, iterations, fallback, *, by_component=False,
@@ -387,11 +397,11 @@ def _discrete_layer_search(state, controls, active, feasible, *, members=None, m
     return controls_out, layer_feasible
 
 
-def _margin_bands(distance, gap):
-    return (SCALE.horizontal_radius - distance) / 600.0, (LAYER - gap - 6.0) / 8.0
+def _margin_bands(distance, gap, vertical_margin=0.0):
+    return (SCALE.horizontal_radius - distance) / 600.0, (LAYER + vertical_margin - gap - 6.0) / 8.0
 
 
-def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False):
+def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False, vertical_margin=0.0):
     """Smooth per-aircraft loss on cylindrical CPA margins at 60 s and 120 s."""
     state = PhysicalState(*physical)
     if action is not None:
@@ -407,7 +417,7 @@ def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False)
         gap = _vertical_difference(state, time).abs()
         if overlap:
             gap = _overlap_vertical_gap(state, rel, dv, horizon, gap)
-        horizontal_band, vertical_band = _margin_bands(distance, gap)
+        horizontal_band, vertical_band = _margin_bands(distance, gap, vertical_margin=vertical_margin)
         vertical_cost = vertical_band.sigmoid()
         maximum = (horizontal_band.sigmoid() * vertical_cost).masked_fill(~pairs, 0.0).amax(dim=-1)
         if dense:

@@ -582,12 +582,13 @@ class TD3:
                  safe_navigation_weight=0.0, teacher_data=(), teacher_weight=0.0, rollout_router_temperature=1.0,
                  collision_critic_weight=0.0, collision_critic_warmup=600, expected_mode_risk_loss=False,
                  collision_critic_target="td", return_steps=1, coordination_weight=0.0, coordination_rounds=(2, 0),
-                 coordination_margin=0.0, anchor_categories=(), equivariant_actor=False, actor_learning_rate=None,
+                 coordination_margin=0.0, coordination_dual_reg=0.0, anchor_categories=(), equivariant_actor=False,
+                 actor_learning_rate=None,
                  critic_warmup_updates=0, raw_q_weight=0.0, anchor_all_active=False, anchor_decay_updates=2000,
                  condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
                  safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0,
                  balanced_projection_loss=False, hold_act_balanced_projection=False,
-                 actor_dense_risk=None, actor_overlap_risk=None,
+                 actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
                  actor_architecture=None, anchor_architecture=None):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
@@ -642,6 +643,7 @@ class TD3:
         self.overlap_risk = overlap_risk
         self.actor_dense_risk = dense_risk if actor_dense_risk is None else bool(actor_dense_risk)
         self.actor_overlap_risk = overlap_risk if actor_overlap_risk is None else bool(actor_overlap_risk)
+        self.actor_risk_vertical_margin = float(actor_risk_vertical_margin)
         self.balanced_projection_loss = bool(balanced_projection_loss)
         self.hold_act_balanced_projection = bool(hold_act_balanced_projection)
         self.teacher_data = teacher_data
@@ -650,6 +652,7 @@ class TD3:
         self.coordination_weight = coordination_weight
         self.coordination_rounds = coordination_rounds
         self.coordination_margin = coordination_margin
+        self.coordination_dual_reg = float(coordination_dual_reg)
         self.last_coordination_loss = None
         self.teacher_rng = torch.Generator(device=device).manual_seed(torch.initial_seed()) if teacher_data else None
         if anchor_state is not None and anchor_weight:
@@ -817,7 +820,8 @@ class TD3:
                         risk = expected_mode_risk(batch.physical, active, policy.logits.softmax(dim=-1), controls)
                     else:
                         risk = lookahead_risk(batch.physical, active, action[..., 4:],
-                                              dense=self.actor_dense_risk, overlap=self.actor_overlap_risk)
+                                              dense=self.actor_dense_risk, overlap=self.actor_overlap_risk,
+                                              vertical_margin=self.actor_risk_vertical_margin)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
                 if self.navigation_weight:
                     navigation = _navigation_loss(
@@ -835,7 +839,8 @@ class TD3:
                 if self.coordination_weight:
                     tuning = policy.consensus_inputs
                     geometry = coordination_loss(action[..., 4:], batch.physical, batch.graph[2], active, tuning,
-                                                 *self.coordination_rounds, vertical_margin=self.coordination_margin)
+                                                 *self.coordination_rounds, vertical_margin=self.coordination_margin,
+                                                 dual_reg=self.coordination_dual_reg)
                     self.last_coordination_loss = geometry.detach()
                     actor_loss = actor_loss + self.coordination_weight * geometry
                 if self.teacher_data:
