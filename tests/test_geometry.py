@@ -3498,6 +3498,85 @@ def test_equivariant_anchor_and_distill_act_only(tmp_path):
         assert ms_args.multi_scale_sensing_fraction == pytest.approx(0.25)
 
 
+def test_reobserve_at_scale_matches_traffic_graph_and_critic_short_scale_update(tmp_path):
+    from envs.bluesky_graph import ALTITUDE_REFERENCE, SCALE, ObservationProfile, reobserve_at_scale, traffic_graph
+    from train.bluesky_td3 import build_parser
+    from train.td3 import mirror_replay_batch
+
+    # 1. Exact parity between reobserve_at_scale(graph_50km, physical) and direct traffic_graph(scale=SCALE),
+    #    both normal and east-west mirrored.
+    lat0, lon0 = 40.0, -75.0
+    lat = torch.tensor([[40.0, 40.05, 40.18, 39.96]])
+    lon = torch.tensor([[-75.08, -74.98, -74.70, -75.02]])
+    alt = torch.tensor([[ALTITUDE_REFERENCE, ALTITUDE_REFERENCE + 91.44, ALTITUDE_REFERENCE, ALTITUDE_REFERENCE - 91.44]])
+    hdg = torch.tensor([[90.0, 270.0, 180.0, 45.0]])
+    east = torch.tensor([[190.0, -185.0, 0.0, 130.0]])
+    north = torch.tensor([[0.0, 5.0, -195.0, 130.0]])
+    vert = torch.tensor([[0.0, -3.5, 0.0, 4.0]])
+    glat = torch.tensor([[40.0, 40.05, 39.80, 40.20]])
+    glon = torch.tensor([[-74.5, -75.5, -74.70, -74.70]])
+    palt = torch.full_like(alt, ALTITUDE_REFERENCE)
+    salt = alt + torch.tensor([[0.0, -91.44, 0.0, 91.44]])
+    lnav = torch.ones_like(alt)
+    active = torch.ones((1, 4), dtype=torch.bool)
+    cas = torch.full_like(alt, 185.0)
+    tas = torch.full_like(alt, 190.0)
+    origin = (lat - 0.02, lon - 0.02)
+    long_scale = ObservationProfile(detection_metres=50_000.0, horizon_seconds=150.0).to_scale()
+
+    g_long, phys = traffic_graph(
+        latitude=lat, longitude=lon, altitude=alt, heading=hdg, east=east, north=north, vertical=vert,
+        goal_latitude=glat, goal_longitude=glon, planned_altitude=palt, lnav=lnav, active=active,
+        center_latitude=lat0, center_longitude=lon0, airspace_half_km=150.0,
+        cas=cas, tas=tas, selected_altitude=salt, scale=long_scale, route_origin=origin,
+        selected_altitude_observation=True,
+    )
+    g_short_ref, _ = traffic_graph(
+        latitude=lat, longitude=lon, altitude=alt, heading=hdg, east=east, north=north, vertical=vert,
+        goal_latitude=glat, goal_longitude=glon, planned_altitude=palt, lnav=lnav, active=active,
+        center_latitude=lat0, center_longitude=lon0, airspace_half_km=150.0,
+        cas=cas, tas=tas, selected_altitude=salt, scale=SCALE, route_origin=origin,
+        selected_altitude_observation=True,
+    )
+    g_short_reobs = reobserve_at_scale(g_long, phys, scale=SCALE, selected_altitude_observation=True)
+    torch.testing.assert_close(g_short_reobs[0], g_short_ref[0], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(g_short_reobs[1], g_short_ref[1], atol=1e-5, rtol=1e-5)
+    assert torch.equal(g_short_reobs[2], g_short_ref[2])
+    assert torch.equal(g_short_reobs[3], g_short_ref[3])
+    # Verify 50km graph really had more edges than 20km short-scale graph
+    assert g_long[2].sum().item() > g_short_reobs[2].sum().item()
+
+    # 2. Mirror consistency + TD3 update with critic_short_scale_weight=0.35 (actor stays untouched on warmup)
+    action = torch.zeros(1, 4, 7)
+    action[..., 0] = 1.0
+    batch = Rollout(
+        g_long, action, torch.ones(1, 4), g_long, torch.zeros(1, 4, dtype=torch.bool),
+        torch.zeros(1, 4, 3), torch.zeros(1, 4, dtype=torch.bool), phys,
+        torch.zeros(1, dtype=torch.long), torch.zeros(1, dtype=torch.long),
+        next_physical=phys,
+    )
+    mbatch = mirror_replay_batch(batch)
+    mshort = reobserve_at_scale(mbatch.graph, mbatch.physical)
+    from models.graphformer import mirror_observations
+    m_node_ref, m_edge_ref = mirror_observations(g_short_ref[0], g_short_ref[1])
+    torch.testing.assert_close(mshort[0][1:2], m_node_ref, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(mshort[1][1:2], m_edge_ref, atol=1e-5, rtol=1e-5)
+
+    learner = TD3(device="cpu", width=32, critic_warmup_updates=2, critic_short_scale_weight=0.35)
+    actor_before = [p.detach().clone() for p in learner.actor.parameters()]
+    critic_before = [p.detach().clone() for p in learner.critic.parameters()]
+    loss, actor_loss = learner.update(mbatch)
+    assert torch.isfinite(loss) and actor_loss is None
+    assert all(torch.equal(a, b) for a, b in zip(learner.actor.parameters(), actor_before, strict=True))
+    assert any(not torch.equal(a, b) for a, b in zip(learner.critic.parameters(), critic_before, strict=True))
+
+    args = build_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "css"), "--critic-short-scale-weight", "0.35",
+    ])
+    assert args.critic_short_scale_weight == pytest.approx(0.35)
+
+
+
 
 
 

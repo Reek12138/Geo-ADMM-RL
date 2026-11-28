@@ -713,7 +713,8 @@ class TD3:
                  projection_weight_final=None, projection_decay_updates=0,
                  actor_q_weight_final=None, actor_q_ramp_updates=0,
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
-                 actor_architecture=None, anchor_architecture=None, anchor_equivariant=False):
+                 actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
+                 critic_short_scale_weight=0.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -796,6 +797,7 @@ class TD3:
         self.lnav_heading_max_overlap_degree = int(lnav_heading_max_overlap_degree)
         self.saturated_projection_scale = float(saturated_projection_scale)
         self.saturated_mode_floor_weight = float(saturated_mode_floor_weight)
+        self.critic_short_scale_weight = float(critic_short_scale_weight)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -900,6 +902,18 @@ class TD3:
         error = (F.smooth_l1_loss(first, expected, reduction="none", beta=self.critic_huber_beta)
                  + F.smooth_l1_loss(second, expected, reduction="none", beta=self.critic_huber_beta))
         critic_loss = _active_mean(error, active)
+        if (self.critic_short_scale_weight > 0.0 and batch.physical is not None
+                and len(batch.physical) >= 7 and batch.next_physical is not None and len(batch.next_physical) >= 7):
+            from envs.bluesky_graph import reobserve_at_scale
+            with torch.no_grad():
+                short_graph = reobserve_at_scale(batch.graph, batch.physical)
+                short_next = reobserve_at_scale(batch.next_graph, batch.next_physical)
+                sq1, sq2 = self.target_critic(*short_next, next_action, **target_value_options)
+                short_expected = batch.reward + self.bootstrap_discount * bootstrap * torch.minimum(sq1, sq2)
+            sf1, sf2 = self.critic(*short_graph, batch.action, **value_options)
+            short_err = (F.smooth_l1_loss(sf1, short_expected, reduction="none", beta=self.critic_huber_beta)
+                         + F.smooth_l1_loss(sf2, short_expected, reduction="none", beta=self.critic_huber_beta))
+            critic_loss = critic_loss + self.critic_short_scale_weight * _active_mean(short_err, active)
         self.critic_optimizer.zero_grad(set_to_none=True)
         if self.collision_heads is None:
             critic_loss.backward()

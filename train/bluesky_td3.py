@@ -761,6 +761,9 @@ def train(args, *, monitor=None):
     critic_huber_beta = getattr(args, "critic_huber_beta", 1.0)
     if not isfinite(critic_huber_beta) or critic_huber_beta <= 0:
         raise ValueError("Critic Huber beta must be positive and finite")
+    critic_short_scale_weight = float(getattr(args, "critic_short_scale_weight", 0.0))
+    if not isfinite(critic_short_scale_weight) or critic_short_scale_weight < 0:
+        raise ValueError("--critic-short-scale-weight must be finite and nonnegative")
     actor_q_weight = getattr(args, "actor_q_weight", 1.0)
     if not isfinite(actor_q_weight) or actor_q_weight < 0:
         raise ValueError("Actor Q weight must be finite and nonnegative")
@@ -950,6 +953,7 @@ def train(args, *, monitor=None):
                   actor_architecture=actor_architecture,
                   anchor_architecture=anchor_architecture,
                   anchor_equivariant=anchor_equivariant,
+                  critic_short_scale_weight=critic_short_scale_weight,
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1210,6 +1214,8 @@ def build_parser():
                         help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
     parser.add_argument("--critic-huber-beta", type=float, default=1.0,
                         help="Smooth-L1 transition beta for critic TD errors (large beta learns expected return, not median)")
+    parser.add_argument("--critic-short-scale-weight", type=float, default=0.0,
+                        help="Auxiliary critic-only TD loss weight re-observing physical states at standard 20km/120s SCALE (zero actor pollution)")
     parser.add_argument("--actor-q-weight", type=float, default=1.0,
                         help="Weight scaling the critic -Q term in the actor loss relative to distillation and navigation")
     parser.add_argument("--actor-q-weight-final", type=float, default=None,

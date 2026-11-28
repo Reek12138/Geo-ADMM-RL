@@ -171,3 +171,23 @@ def traffic_graph(*, latitude, longitude, altitude, heading, east, north, vertic
     physical = (position, direction, speed, vertical.float(), cas.float(), tas.float(),
                 (selected_altitude - ALTITUDE_REFERENCE).float())
     return result, physical
+
+
+def reobserve_at_scale(graph, physical, *, scale=SCALE, selected_altitude_observation=True):
+    """Re-express an existing physical state at another ObservationScale (e.g. short-range SCALE)."""
+    node, _, _, active = graph
+    position, direction, speed, vertical, _cas, _tas, selected_rel = physical
+    node_s, edge_s, graph_s = observe(
+        position, direction, speed, active,
+        reference_altitude=0.0, scale=scale, vertical_speed=vertical, include_potential=True,
+    )
+    node_s = node_s.clone()
+    node_s[..., 3:10] = node[..., 3:10]
+    if selected_altitude_observation:
+        edge_s = edge_s.clone()
+        relative_target = (selected_rel.unsqueeze(-2) - selected_rel.unsqueeze(-1)) / LAYER
+        target_channel, rate_channel = SELECTED_ALTITUDE_EDGE_FEATURES
+        edge_s[..., target_channel] = relative_target.masked_fill(~graph_s.adjacency, 0.0)
+        edge_s[..., rate_channel] = (vertical.unsqueeze(-2) / 7.62).masked_fill(~graph_s.adjacency, 0.0)
+    node_s = node_s.masked_fill(~active.unsqueeze(-1), 0.0)
+    return (node_s, edge_s, graph_s.adjacency, active)
