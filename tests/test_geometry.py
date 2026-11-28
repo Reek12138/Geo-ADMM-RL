@@ -3477,6 +3477,26 @@ def test_equivariant_anchor_and_distill_act_only(tmp_path):
     with pytest.raises(ValueError, match="projection-hold-fraction"):
         train(bad_hf)
 
+    import importlib.util
+
+    if importlib.util.find_spec("bluesky.rl_gpu") is not None:
+        from bluesky.rl_gpu import TorchVecEnvConfig
+        from envs.bluesky_plan_b import GeoTorchBlueSky
+
+        cfg = TorchVecEnvConfig(num_envs=8, max_aircraft=12, sim_dt=0.5, control_dt=6.0, max_steps=30,
+                                airspace_half_km=150.0, device="cpu", seed=123)
+        env = GeoTorchBlueSky(cfg, family="full_mixture", timed_departures=True,
+                              detection_metres=50000.0, horizon_seconds=150.0,
+                              cross_track_observation=True, selected_altitude_observation=True,
+                              multi_scale_sensing_fraction=0.25)
+        g = env.reset()
+        assert g[0].shape == (8, 12, 24) and g[1].shape == (8, 12, 12, 18)
+        assert torch.isfinite(g[0]).all() and torch.isfinite(g[1]).all()
+        ms_args = parser.parse_args([
+            "--plan", "b", "--output", str(tmp_path / "ms"), "--multi-scale-sensing-fraction", "0.25",
+        ])
+        assert ms_args.multi_scale_sensing_fraction == pytest.approx(0.25)
+
 
 
 

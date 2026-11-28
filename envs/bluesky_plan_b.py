@@ -22,7 +22,8 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
                  correlated_yaw=False,
                  detection_metres=SCALE.detection, geodesic_navigation=False, cross_track_observation=False,
                  native_contact_tolerance=False, event_checks_per_decision=1, far_conflict_observation=False,
-                 selected_altitude_observation=False, horizon_seconds=SCALE.horizon, fleet_profile="b737"):
+                 selected_altitude_observation=False, horizon_seconds=SCALE.horizon, fleet_profile="b737",
+                 multi_scale_sensing_fraction=0.0):
         super().__init__(config, perf=perf)
         self.route_count = torch.zeros_like(self.step_counts, dtype=torch.long)
         if event_checks_per_decision < 1 or self.substeps % event_checks_per_decision:
@@ -33,6 +34,9 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         self.timed_departures = timed_departures
         self.correlated_yaw = correlated_yaw
         self.observation_scale = replace(SCALE, detection=detection_metres, horizon=horizon_seconds)
+        self.multi_scale_sensing_fraction = float(multi_scale_sensing_fraction)
+        if not 0.0 <= self.multi_scale_sensing_fraction <= 0.5:
+            raise ValueError("multi_scale_sensing_fraction must be in [0, 0.5]")
         self.fleet_profile = validate_fleet_profile(fleet_profile)
         self.kinematics = None
         self.fresh_kinematics = None
@@ -279,19 +283,34 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         self._reset_masked_envs(done)
         return self.get_observations(), reward, done, info
 
-    def get_observations(self):
+    def _observe_slice(self, sl, scale):
         s = self.state
-        graph, self.physical = traffic_graph(
-            latitude=s.lat, longitude=s.lon, altitude=s.alt, heading=s.hdg, east=s.gseast,
-            north=s.gsnorth, vertical=s.vs, goal_latitude=s.goal_lat, goal_longitude=s.goal_lon,
-            planned_altitude=self.route_altitude if self.selected_altitude_observation else s.sel_alt,
-            lnav=s.swlnav, active=s.active,
+        planned = self.route_altitude if self.selected_altitude_observation else s.sel_alt
+        origin = self.origins[sl].unbind(dim=-1) if self.cross_track_observation else None
+        return traffic_graph(
+            latitude=s.lat[sl], longitude=s.lon[sl], altitude=s.alt[sl], heading=s.hdg[sl],
+            east=s.gseast[sl], north=s.gsnorth[sl], vertical=s.vs[sl],
+            goal_latitude=s.goal_lat[sl], goal_longitude=s.goal_lon[sl],
+            planned_altitude=planned[sl], lnav=s.swlnav[sl], active=s.active[sl],
             center_latitude=self.cfg.center_lat, center_longitude=self.cfg.center_lon,
-            airspace_half_km=self.cfg.airspace_half_km, cas=s.cas, tas=s.tas, selected_altitude=s.sel_alt,
-            scale=self.observation_scale,
+            airspace_half_km=self.cfg.airspace_half_km,
+            cas=s.cas[sl], tas=s.tas[sl], selected_altitude=s.sel_alt[sl],
+            scale=scale,
             geodesic_navigation=self.geodesic_navigation,
-            route_origin=self.origins.unbind(dim=-1) if self.cross_track_observation else None,
+            route_origin=origin,
             far_conflict_observation=self.far_conflict_observation,
             selected_altitude_observation=self.selected_altitude_observation,
         )
+
+    def get_observations(self):
+        n_envs = self.state.lat.shape[0]
+        n_aux = int(round(n_envs * self.multi_scale_sensing_fraction))
+        if n_aux > 0 and n_aux < n_envs and self.observation_scale != SCALE:
+            split = n_envs - n_aux
+            g_main, p_main = self._observe_slice(slice(0, split), self.observation_scale)
+            g_aux, p_aux = self._observe_slice(slice(split, n_envs), SCALE)
+            graph = tuple(torch.cat((a, b), dim=0) for a, b in zip(g_main, g_aux, strict=True))
+            self.physical = tuple(torch.cat((a, b), dim=0) for a, b in zip(p_main, p_aux, strict=True))
+            return graph
+        graph, self.physical = self._observe_slice(slice(None), self.observation_scale)
         return graph

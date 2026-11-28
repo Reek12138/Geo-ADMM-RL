@@ -73,7 +73,8 @@ def _environment(args, device):
                           far_conflict_observation=args.far_conflict_observation,
                           selected_altitude_observation=args.selected_altitude_observation,
                           horizon_seconds=horizon_s,
-                          fleet_profile=fleet_profile)
+                          fleet_profile=fleet_profile,
+                          multi_scale_sensing_fraction=float(getattr(args, "multi_scale_sensing_fraction", 0.0)))
 
 
 def _shaping(graph, future, action, terminal):
@@ -1107,6 +1108,8 @@ def build_parser():
     parser.add_argument("--detection-km", type=float)
     parser.add_argument("--lookahead-horizon", type=float, default=None,
                         help="Conflict-graph lookahead horizon in seconds (default 120.0; increase e.g. to 180.0 with long-range sensing)")
+    parser.add_argument("--multi-scale-sensing-fraction", type=float, default=0.0,
+                        help="Fraction of Plan B rollouts observed at standard 20km/120s short-range SCALE for multi-range actor/critic invariance (default 0.0)")
     parser.add_argument("--fleet-profile", choices=tuple(FLEET_PROFILES), default="b737",
                         help="Aircraft model or heterogeneous fleet mix (b737, a320, b738, b772, e190, dh8d, mixed_commercial, mixed_full)")
     parser.add_argument("--geodesic-navigation", action=argparse.BooleanOptionalAction, default=None)
