@@ -12,6 +12,9 @@ VERTICAL_CONTEXT_DIM = 29
 HORIZONTAL_ODD_DIM = 8
 HORIZONTAL_EVEN_DIM = 16
 HORIZONTAL_CONTEXT_DIM = HORIZONTAL_ODD_DIM + HORIZONTAL_EVEN_DIM
+MANEUVER_ODD_DIM = 10
+MANEUVER_EVEN_DIM = 14
+MANEUVER_CONTEXT_DIM = MANEUVER_ODD_DIM + MANEUVER_EVEN_DIM
 SPATIAL_BIAS_DIM = 11
 
 
@@ -89,6 +92,127 @@ def horizontal_speed_context(node_features, edge_features, adjacency, active):
         speed_decel_feas, speed_accel_feas, urg_forb_lo, urg_forb_hi,
         spd_lo_m, spd_hi_m, abs_xtrack, corridor_urg, heading_misalign,
         same_layer_sat, spd_disparity,
+    ), dim=-1)
+    return context.masked_fill(~active.unsqueeze(-1), 0.0)
+
+
+def maneuver_clearance_context(node_features, edge_features, adjacency, active, *, use_selected_altitude=True):
+    """Mirror-equivariant multi-angle heading & speed CPA clearance context (horizontal dual of vertical_layer_context).
+
+    Uses ONLY observed node/edge features (scale-invariant across 20/50/65 km and 120/150/180 s horizons).
+    Evaluates symmetric turn angles {-25, -15, -5, 0, +5, +15, +25} deg and 3-step speed shifts {-1, +1}
+    against vertically overlapping observed neighbors, emitting 10 strictly mirror-ODD + 14 mirror-EVEN features.
+    """
+    dtype = node_features.dtype
+    device = node_features.device
+    mask = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2)
+
+    # Vertical overlap filter: neighbors sharing or sweeping through our altitude layer.
+    rel_cur = edge_features[..., 2]
+    rel_tgt = edge_features[..., 13] + node_features[..., 4].unsqueeze(-1) if use_selected_altitude else rel_cur
+    lo_z = torch.minimum(rel_cur, rel_tgt)
+    hi_z = torch.maximum(rel_cur, rel_tgt)
+    v_mask = mask & (lo_z <= 1.05) & (hi_z >= -1.05)
+
+    rel_a = edge_features[..., 0]
+    rel_c = edge_features[..., 1]
+    # Convert edge relative velocity from speed_unit (37.5) to speed_max (220.0) units so horizon cancels identically.
+    s_ratio = 37.5 / 220.0
+    v0_a = edge_features[..., 3] * s_ratio
+    v0_c = edge_features[..., 4] * s_ratio
+    v_own = node_features[..., 0].clamp(0.4, 1.3)  # speed / speed_max
+
+    # Recover exact normalized separation radius R_norm = cpa(0) - edge[..., 8] automatically for ANY horizon.
+    t0 = (-(rel_a * v0_a + rel_c * v0_c) / (v0_a.square() + v0_c.square() + 1e-8)).clamp(0.0, 1.0)
+    cpa0 = ((rel_a + t0 * v0_a).square() + (rel_c + t0 * v0_c).square() + 1e-10).sqrt()
+    r_norm = (cpa0 - edge_features[..., 8]).clamp(0.05, 0.45)
+
+    # 7 symmetric turn angles: [-25, -15, -5, 0, +5, +15, +25] deg (clockwise = +heading).
+    angles = torch.tensor([-25.0, -15.0, -5.0, 0.0, 5.0, 15.0, 25.0], device=device, dtype=dtype) * (3.141592653589793 / 180.0)
+    cos_t = angles.cos()
+    sin_t = angles.sin()
+    v_own_exp = v_own.unsqueeze(-1).unsqueeze(-1)  # [..., N, 1, 1]
+    dv_a = v0_a.unsqueeze(-1) + v_own_exp * (1.0 - cos_t)
+    dv_c = v0_c.unsqueeze(-1) + v_own_exp * sin_t
+    ra_e = rel_a.unsqueeze(-1)
+    rc_e = rel_c.unsqueeze(-1)
+    tk = (-(ra_e * dv_a + rc_e * dv_c) / (dv_a.square() + dv_c.square() + 1e-8)).clamp(0.0, 1.0)
+    cpa_k = ((ra_e + tk * dv_a).square() + (rc_e + tk * dv_c).square() + 1e-10).sqrt()
+    clear_k = (cpa_k - r_norm.unsqueeze(-1)) / r_norm.unsqueeze(-1)
+
+    vm_e = v_mask.unsqueeze(-1)
+    has_v = v_mask.any(dim=-1, keepdim=True)
+    min_clear = torch.where(vm_e, clear_k.clamp(-1.0, 2.0), clear_k.new_tensor(2.0)).amin(dim=-2)  # [..., N, 7]
+    min_clear = torch.where(has_v, min_clear, min_clear.new_tensor(2.0))
+    cnt_k = (torch.sigmoid(-clear_k * 6.0) * vm_e.to(dtype)).sum(dim=-2).div(4.0).clamp_max(2.0)  # [..., N, 7]
+    hard_clear = (min_clear > 0.05).to(dtype)
+
+    # Indices: 0=-25, 1=-15, 2=-5, 3=0, 4=+5, 5=+15, 6=+25
+    # Under mirror_observations, +theta swaps identically with -theta!
+    mc_0 = min_clear[..., 3:4]
+    cnt_0 = cnt_k[..., 3:4]
+    diff_clear = torch.cat((
+        min_clear[..., 4:5] - min_clear[..., 2:3],   # +5 vs -5
+        min_clear[..., 5:6] - min_clear[..., 1:2],   # +15 vs -15
+        min_clear[..., 6:7] - min_clear[..., 0:1],   # +25 vs -25
+    ), dim=-1)
+    diff_cnt = torch.cat((
+        cnt_k[..., 2:3] - cnt_k[..., 4:5],           # positive = +5 reduces conflicts more
+        cnt_k[..., 1:2] - cnt_k[..., 5:6],           # +15
+        cnt_k[..., 0:1] - cnt_k[..., 6:7],           # +25
+    ), dim=-1)
+    diff_hard = torch.cat((
+        hard_clear[..., 4:5] - hard_clear[..., 2:3],
+        hard_clear[..., 5:6] - hard_clear[..., 1:2],
+        hard_clear[..., 6:7] - hard_clear[..., 0:1],
+    ), dim=-1)
+    max_right = min_clear[..., 4:7].amax(dim=-1, keepdim=True)
+    max_left = min_clear[..., 0:3].amax(dim=-1, keepdim=True)
+    best_side = torch.tanh(3.0 * (max_right - max_left))
+
+    # Symmetric mirror-EVEN heading summaries
+    avg_clear = torch.cat((
+        0.5 * (min_clear[..., 4:5] + min_clear[..., 2:3]),
+        0.5 * (min_clear[..., 5:6] + min_clear[..., 1:2]),
+        0.5 * (min_clear[..., 6:7] + min_clear[..., 0:1]),
+    ), dim=-1)
+    gain_clear = torch.cat((
+        torch.maximum(min_clear[..., 4:5], min_clear[..., 2:3]) - mc_0,
+        torch.maximum(min_clear[..., 5:6], min_clear[..., 1:2]) - mc_0,
+        torch.maximum(min_clear[..., 6:7], min_clear[..., 0:1]) - mc_0,
+    ), dim=-1).clamp(-1.5, 1.5)
+
+    # 3-step sustained speed shifts: decel (-0.0315) & accel (+0.0315) in speed_max units.
+    # Own velocity increases by +dv_spd -> relative velocity (vj - vi) shifts by -dv_spd along axis 0!
+    spd_shifts = torch.tensor([-0.0315, 0.0315], device=device, dtype=dtype)
+    sv_a = v0_a.unsqueeze(-1) - spd_shifts
+    sv_c = v0_c.unsqueeze(-1).expand_as(sv_a)
+    ts = (-(ra_e * sv_a + rc_e * sv_c) / (sv_a.square() + sv_c.square() + 1e-8)).clamp(0.0, 1.0)
+    cpa_s = ((ra_e + ts * sv_a).square() + (rc_e + ts * sv_c).square() + 1e-10).sqrt()
+    clear_s = (cpa_s - r_norm.unsqueeze(-1)) / r_norm.unsqueeze(-1)
+    min_s = torch.where(vm_e, clear_s.clamp(-1.0, 2.0), clear_s.new_tensor(2.0)).amin(dim=-2)
+    min_s = torch.where(has_v, min_s, min_s.new_tensor(2.0))
+    cnt_s = (torch.sigmoid(-clear_s * 6.0) * vm_e.to(dtype)).sum(dim=-2).div(4.0).clamp_max(2.0)
+    spd_gain = (min_s - mc_0).clamp(-1.5, 1.5)
+    spd_cnt_drop = (cnt_0 - cnt_s).clamp(-1.5, 1.5)
+
+    # Explicit corridor overtake urgency (ahead slower / behind faster in same corridor & layer).
+    in_corridor = v_mask & (rel_c.abs() < 1.3 * r_norm)
+    ahead_ovt = torch.where(
+        in_corridor & (rel_a > 0.0) & (v0_a < 0.0),
+        (-v0_a / rel_a.clamp_min(0.05)).clamp_max(2.0),
+        rel_a.new_zeros(()),
+    ).amax(dim=-1, keepdim=True)
+    behind_ovt = torch.where(
+        in_corridor & (rel_a < 0.0) & (v0_a > 0.0),
+        (v0_a / (-rel_a).clamp_min(0.05)).clamp_max(2.0),
+        rel_a.new_zeros(()),
+    ).amax(dim=-1, keepdim=True)
+
+    # 10 odd + 14 even = 24 features
+    context = torch.cat((
+        diff_clear, diff_cnt, diff_hard, best_side,
+        mc_0, cnt_0, avg_clear, gain_clear, spd_gain, spd_cnt_drop, ahead_ovt, behind_ovt,
     ), dim=-1)
     return context.masked_fill(~active.unsqueeze(-1), 0.0)
 
@@ -268,7 +392,7 @@ class GraphLayer(nn.Module):
 class GraphFormer(nn.Module):
     def __init__(self, node_features=24, edge_features=18, width=256, heads=8, layers=3, *,
                  global_context=False, vertical_context=False, horizontal_context=False,
-                 spatial_global_context=False):
+                 spatial_global_context=False, maneuver_clearance=False):
         super().__init__()
         if width % heads:
             raise ValueError("GraphFormer width must be divisible by its number of heads")
@@ -276,6 +400,7 @@ class GraphFormer(nn.Module):
             raise ValueError("GraphFormer layers must be positive")
         self.vertical_context = vertical_context
         self.horizontal_context = horizontal_context
+        self.maneuver_clearance = bool(maneuver_clearance)
         self.spatial_global_context = bool(global_context and spatial_global_context)
         self.embed_nodes = nn.Linear(node_features, width)
         self.embed_edges = nn.Linear(edge_features, width)
@@ -295,6 +420,15 @@ class GraphFormer(nn.Module):
             )
             nn.init.zeros_(self.embed_horizontal[-1].weight)
             nn.init.zeros_(self.embed_horizontal[-1].bias)
+        if self.maneuver_clearance:
+            self.embed_maneuver = nn.Sequential(
+                nn.LayerNorm(MANEUVER_CONTEXT_DIM),
+                nn.Linear(MANEUVER_CONTEXT_DIM, width),
+                nn.SiLU(),
+                nn.Linear(width, width),
+            )
+            nn.init.zeros_(self.embed_maneuver[-1].weight)
+            nn.init.zeros_(self.embed_maneuver[-1].bias)
         self.layers = nn.ModuleList(
             GraphLayer(
                 width, heads,
@@ -306,13 +440,15 @@ class GraphFormer(nn.Module):
         )
 
     def forward(self, node_features, edge_features, adjacency, active, *,
-                vertical_features=None, horizontal_features=None, spatial_features=None):
+                vertical_features=None, horizontal_features=None, maneuver_features=None, spatial_features=None):
         adjacency = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2)
         nodes = self.embed_nodes(node_features)
         if self.vertical_context and vertical_features is not None:
             nodes = nodes + self.embed_vertical(vertical_features)
         if self.horizontal_context and horizontal_features is not None:
             nodes = nodes + self.embed_horizontal(horizontal_features)
+        if self.maneuver_clearance and maneuver_features is not None:
+            nodes = nodes + self.embed_maneuver(maneuver_features)
         edges = self.embed_edges(edge_features).masked_fill(~adjacency.unsqueeze(-1), 0.0)
         for layer in self.layers:
             nodes, edges = layer(nodes, edges, adjacency, active, spatial_features=spatial_features)
@@ -347,7 +483,7 @@ class Actor(nn.Module):
     def __init__(self, width=256, *, equivariant_actor=False, decoupled_altitude=False,
                  vertical_context=False, global_context=False, policy_refinement=False,
                  horizontal_context=False, spatial_global_context=False,
-                 mode_conditioned_heads=False, encoder_layers=3,
+                 mode_conditioned_heads=False, maneuver_clearance=False, encoder_layers=3,
                  use_selected_altitude=True, **architecture):
         super().__init__()
         self.equivariant_actor = equivariant_actor
@@ -358,6 +494,7 @@ class Actor(nn.Module):
         self.horizontal_context = bool(horizontal_context)
         self.spatial_global_context = bool(global_context and spatial_global_context)
         self.mode_conditioned_heads = bool(mode_conditioned_heads)
+        self.maneuver_clearance = bool(maneuver_clearance)
         self.encoder_layers = int(encoder_layers)
         self.use_selected_altitude = bool(use_selected_altitude)
         if "layers" in architecture:
@@ -368,6 +505,7 @@ class Actor(nn.Module):
             vertical_context=self.vertical_context,
             horizontal_context=self.horizontal_context,
             spatial_global_context=self.spatial_global_context,
+            maneuver_clearance=self.maneuver_clearance,
             **architecture,
         )
         self.router = nn.Linear(width, 4)
@@ -404,6 +542,10 @@ class Actor(nn.Module):
             self.speed_branch = _zero_mlp(width + heven, min(96, width), 2)
             self.altitude_branch = _zero_mlp(width + vdim, min(96, width), 3)
             self.heading_branch = _zero_mlp(width + hdim, min(96, width), 1)
+        if self.maneuver_clearance:
+            self.maneuver_to_router = _zero_mlp(MANEUVER_CONTEXT_DIM, 64, 4)
+            self.maneuver_to_heading = _zero_mlp(MANEUVER_CONTEXT_DIM, 64, 1)
+            self.maneuver_to_speed = _zero_mlp(MANEUVER_EVEN_DIM, 48, 2)
 
     @property
     def architecture_config(self):
@@ -424,6 +566,8 @@ class Actor(nn.Module):
             cfg["spatial_global_context"] = True
         if self.mode_conditioned_heads:
             cfg["mode_conditioned_heads"] = True
+        if self.maneuver_clearance:
+            cfg["maneuver_clearance"] = True
         if self.encoder_layers != 3:
             cfg["encoder_layers"] = self.encoder_layers
         return cfg
@@ -441,11 +585,14 @@ class Actor(nn.Module):
                 if self.vertical_context else None)
         hctx = (horizontal_speed_context(node_features, edge_features, adjacency, active)
                 if self.horizontal_context else None)
+        mctx = (maneuver_clearance_context(node_features, edge_features, adjacency, active,
+                                           use_selected_altitude=self.use_selected_altitude)
+                if self.maneuver_clearance else None)
         sfeat = (pairwise_spatial_features(edge_features, adjacency, active)
                  if self.spatial_global_context else None)
         nodes, edges = self.encoder(
             node_features, edge_features, adjacency, active,
-            vertical_features=vctx, horizontal_features=hctx, spatial_features=sfeat,
+            vertical_features=vctx, horizontal_features=hctx, maneuver_features=mctx, spatial_features=sfeat,
         )
         policy_nodes = ((nodes + self.action_refine(nodes)).masked_fill(~active.unsqueeze(-1), 0.0)
                         if self.policy_refinement else nodes)
@@ -470,6 +617,10 @@ class Actor(nn.Module):
             alt_logits = alt_logits + self.altitude_branch(alt_in)
             hdg_in = torch.cat((policy_nodes, hctx), dim=-1) if hctx is not None else policy_nodes
             heading_pre = heading_pre + self.heading_branch(hdg_in)
+        if self.maneuver_clearance and mctx is not None:
+            logits = logits + self.maneuver_to_router(mctx)
+            heading_pre = heading_pre + self.maneuver_to_heading(mctx)
+            speed_pre = speed_pre + self.maneuver_to_speed(mctx[..., MANEUVER_ODD_DIM:])
         speed = speed_pre.tanh()
         altitude = None if self.decoupled_altitude else (alt_logits.softmax(-1) @ nodes.new_tensor([-1.0, 0.0, 1.0]))
         raw_heading = heading_pre.squeeze(-1).tanh()

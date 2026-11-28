@@ -912,13 +912,16 @@ def train(args, *, monitor=None):
     if anchor is not None and anchor["width"] != args.width:
         raise ValueError("Anchor checkpoint and learner widths differ")
     prev_arch = dict(source.get("actor_architecture", {})) if source else {}
-    v4_all = bool(getattr(args, "v4_architecture", False))
+    v5_all = bool(getattr(args, "v5_architecture", False))
+    v4_all = bool(getattr(args, "v4_architecture", False)) or v5_all
     v3_all = bool(getattr(args, "v3_architecture", False)) or v4_all
 
-    def _arch_flag(name, default_on_v4=False):
+    def _arch_flag(name, default_on_v4=False, default_on_v5=False):
         value = getattr(args, name, None)
         if value is not None:
             return bool(value)
+        if default_on_v5:
+            return True if v5_all else bool(prev_arch.get(name, False))
         if default_on_v4 and v4_all:
             return True
         if not default_on_v4 and v3_all:
@@ -932,6 +935,8 @@ def train(args, *, monitor=None):
     for flag in ("horizontal_context", "spatial_global_context", "mode_conditioned_heads"):
         if _arch_flag(flag, default_on_v4=True):
             actor_architecture[flag] = True
+    if _arch_flag("maneuver_clearance", default_on_v5=True):
+        actor_architecture["maneuver_clearance"] = True
     if actor_architecture.get("spatial_global_context") and not actor_architecture.get("global_context"):
         actor_architecture["global_context"] = True
     req_layers = getattr(args, "encoder_layers", None)
@@ -960,6 +965,9 @@ def train(args, *, monitor=None):
                   dense_risk=args.dense_risk, overlap_risk=args.overlap_risk,
                   actor_dense_risk=actor_dense_risk, actor_overlap_risk=actor_overlap_risk,
                   actor_risk_vertical_margin=getattr(args, "actor_risk_vertical_margin", 0.0),
+                  actor_risk_horizontal_margin=getattr(args, "actor_risk_horizontal_margin", 0.0),
+                  actor_risk_topk=getattr(args, "actor_risk_topk", 3),
+                  actor_risk_heading_scale=getattr(args, "actor_risk_heading_scale", 1.0),
                   balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
                   hold_act_balanced_projection=getattr(args, "hold_act_balanced_projection", False),
                   projection_hold_fraction=proj_hold_frac,
@@ -1079,6 +1087,10 @@ def build_parser():
                         help="Enable all 4 v3 actor upgrades: decoupled altitude, 5-layer vertical context, global context attention, and policy refinement")
     parser.add_argument("--v4-architecture", action="store_true",
                         help="Enable all v3 + v4 actor upgrades: horizontal/speed context, continuous spatial global attention, mode-conditioned residual heads, and 4-layer encoder")
+    parser.add_argument("--v5-architecture", action="store_true",
+                        help="Enable all v4 + v5 actor upgrades: mirror-equivariant multi-angle horizontal/speed maneuver CPA clearance context")
+    parser.add_argument("--maneuver-clearance", action=argparse.BooleanOptionalAction, default=None,
+                        help="Extract scale-invariant 7-angle heading & speed CPA clearance context (horizontal dual of vertical_context)")
     parser.add_argument("--decoupled-altitude", action=argparse.BooleanOptionalAction, default=None,
                         help="Decode altitude via committed direction * magnitude instead of sign-cancelling 3-bin expectation")
     parser.add_argument("--vertical-context", action=argparse.BooleanOptionalAction, default=None,
@@ -1266,6 +1278,12 @@ def build_parser():
                         help="Use full horizontal-overlap vertical risk in the actor loss without altering critic environment rewards")
     parser.add_argument("--actor-risk-vertical-margin", type=float, default=0.0,
                         help="Extra vertical separation buffer in metres for actor lookahead_risk (e.g. 12.0 shifts 50% band from 85.4 m to 97.4 m)")
+    parser.add_argument("--actor-risk-horizontal-margin", type=float, default=0.0,
+                        help="Extra horizontal separation buffer in metres for actor lookahead/expected_mode risk (e.g. 500.0 teaches 5.5 km margin)")
+    parser.add_argument("--actor-risk-topk", type=int, default=3,
+                        help="Maximum number of simultaneous neighbor risks summed in dense actor lookahead risk (default 3; raise to 8 for crossing6/8/30ac)")
+    parser.add_argument("--actor-risk-heading-scale", type=float, default=1.0,
+                        help="Sustained multi-step heading multiplier in expected_mode_risk (>1.0 blends 1-step and sustained turn clearance)")
     parser.add_argument("--overlap-native", action="store_true")
     parser.add_argument("--audit-frames", action="store_true", help="Audit native BlueSky outcomes each physics frame")
     parser.add_argument("--navigation-weight", type=float, default=0.0)

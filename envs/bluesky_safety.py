@@ -197,12 +197,62 @@ def coordination_loss(action, physical, adjacency, active, consensus, iterations
     return loss
 
 
+def _infeasible_heading_escape(state, controls, active, aircraft_feasible):
+    """Tier-3 symmetric horizontal heading escape ONLY for aircraft unresolved by speed/altitude/layer search."""
+    need = active & ~aircraft_feasible
+    if not need.any():
+        return controls
+    # Evaluate symmetric candidate heading commands {-1, 0, +1} (5 deg CW/CCW) while keeping speed & altitude.
+    candidates = controls.new_tensor([-1.0, 0.0, 1.0])
+    batch, aircraft, _ = controls.shape
+    expanded_controls = controls.unsqueeze(1).expand(batch, 3, aircraft, 3).clone()
+    expanded_controls[..., 2] = candidates[None, :, None]
+    expanded_state = PhysicalState(*(field.unsqueeze(1) for field in state.tensors()))
+    forecast = _forecast_command(expanded_state, expanded_controls, dense=False)
+    nominal = _forecast_command(state, controls, dense=False)
+
+    pos = state.position[..., :2]
+    rel = (pos.unsqueeze(-2) - pos.unsqueeze(-3)).unsqueeze(1)  # [B, 1, N, N, 2]
+    own_v = forecast.direction[..., :2] * forecast.ground_speed.unsqueeze(-1)  # [B, 3, N, 2]
+    other_v = nominal.direction[..., :2] * nominal.ground_speed.unsqueeze(-1)  # [B, N, 2]
+    dv = own_v.unsqueeze(-2) - other_v[:, None, None, :, :]  # [B, 3, N, N, 2]
+    dist, _, _ = closest_approach(rel, dv, SCALE.horizon)
+
+    vert_sep = _vertical_separation(state, controls[..., 1])  # [B, N, N]
+    watch = (_active_pairs(active) & ~vert_sep).unsqueeze(1)  # [B, 1, N, N]
+    radius = SCALE.horizontal_radius + 20.0
+    in_conflict = watch & (dist < radius)
+    nominal_conflict = in_conflict[:, 1]  # index 1 is heading=0.0
+    creates_new = (in_conflict & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
+    eligible = ~creates_new
+    eligible[:, 1, :] = True  # heading=0 is always eligible fallback
+
+    conflict_count = in_conflict.sum(dim=-1)  # [B, 3, N]
+    min_dist = dist.masked_fill(~watch, float("inf")).amin(dim=-1)  # [B, 3, N]
+    # Lexicographically minimize conflict count, then maximize min horizontal CPA distance; tie -> 0.0 (symmetric!).
+    masked_cnt = conflict_count.masked_fill(~eligible, aircraft + 1)
+    best_cnt = masked_cnt.amin(dim=1, keepdim=True)
+    ok = eligible & (conflict_count == best_cnt)
+    score = min_dist.masked_fill(~ok, -float("inf"))
+    # Strict symmetry: only turn if left or right strictly improves min_dist over 0.0 (or breaks cnt tie) AND != each other.
+    left_s, zero_s, right_s = score[:, 0], score[:, 1], score[:, 2]
+    turn_left = (left_s > zero_s + 1.0) & (left_s > right_s + 1.0)
+    turn_right = (right_s > zero_s + 1.0) & (right_s > left_s + 1.0)
+    chosen_hdg = torch.where(turn_left, -1.0, torch.where(turn_right, 1.0, controls[..., 2]))
+    # Only override aircraft that actually need escape and have an active unresolved conflict.
+    apply = need & nominal_conflict.any(dim=-1)
+    out = controls.clone()
+    out[..., 2] = torch.where(apply, chosen_hdg, controls[..., 2])
+    return out
+
+
 def protected_command(action, state, adjacency, active, consensus, iterations, fallback, *, by_component=False,
                       vertical_heading=False, directional_heading=False, extra_rounds=0, batched_layer_search=False,
                       batched_layer_margin=0.0, accelerated_layer_forecast=False, preserve_imminent_clearance=False,
                       early_layer_search=False, exact_layer_forecast=False,
                       joint_layer_search=False, joint_layer_reserve=0.0, exchange=None, colored_updates=False,
-                      observe_residuals=None, return_aircraft_feasible=False, tie_colors=None):
+                      observe_residuals=None, return_aircraft_feasible=False, tie_colors=None,
+                      infeasible_heading_escape=False):
     action = action[..., 4:]
     state = PhysicalState(*state)
     ground_delta = CAS_DELTA * (state.tas / state.cas.clamp_min(1)).clamp(0.8, 2.0)
@@ -243,6 +293,8 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
         )
         feasible = feasible | layer_feasible
         aircraft_feasible = aircraft_feasible | aircraft_layer_feasible
+    if infeasible_heading_escape:
+        controls = _infeasible_heading_escape(state, controls, active, aircraft_feasible)
     out = controls.masked_fill(~active.unsqueeze(-1), 0.0)
     if return_aircraft_feasible:
         return out, feasible, aircraft_feasible
@@ -397,11 +449,12 @@ def _discrete_layer_search(state, controls, active, feasible, *, members=None, m
     return controls_out, layer_feasible
 
 
-def _margin_bands(distance, gap, vertical_margin=0.0):
-    return (SCALE.horizontal_radius - distance) / 600.0, (LAYER + vertical_margin - gap - 6.0) / 8.0
+def _margin_bands(distance, gap, vertical_margin=0.0, horizontal_margin=0.0):
+    return (SCALE.horizontal_radius + horizontal_margin - distance) / 600.0, (LAYER + vertical_margin - gap - 6.0) / 8.0
 
 
-def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False, vertical_margin=0.0):
+def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False, vertical_margin=0.0,
+                   horizontal_margin=0.0, topk_neighbors=3):
     """Smooth per-aircraft loss on cylindrical CPA margins at 60 s and 120 s."""
     state = PhysicalState(*physical)
     if action is not None:
@@ -417,25 +470,26 @@ def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False,
         gap = _vertical_difference(state, time).abs()
         if overlap:
             gap = _overlap_vertical_gap(state, rel, dv, horizon, gap)
-        horizontal_band, vertical_band = _margin_bands(distance, gap, vertical_margin=vertical_margin)
+        horizontal_band, vertical_band = _margin_bands(
+            distance, gap, vertical_margin=vertical_margin, horizontal_margin=horizontal_margin,
+        )
         vertical_cost = vertical_band.sigmoid()
         maximum = (horizontal_band.sigmoid() * vertical_cost).masked_fill(~pairs, 0.0).amax(dim=-1)
         if dense:
-            # Keep the original longest-range signal and add slope for up to three risks.
+            # Keep the original longest-range signal and add slope for up to topk_neighbors risks.
             penetration = softplus(horizontal_band) / (SCALE.horizontal_radius / 600.0)
             largest = (penetration * vertical_cost).masked_fill(~pairs, 0.0).topk(
-                min(3, active.shape[-1]), dim=-1).values
+                min(int(topk_neighbors), active.shape[-1]), dim=-1).values
             maximum = maximum + 0.35 * largest.sum(dim=-1)
         risk.append(maximum)
     return 0.55 * risk[0] + 0.45 * risk[1]
 
 
-def expected_mode_risk(physical, active, probabilities, controls, *, dense=False, overlap=False, vertical_margin=0.0):
-    """Evaluate each aircraft pair under the actor's four action modes."""
+def _expected_mode_risk_single(physical, active, probabilities, controls, *, dense=False, overlap=False,
+                               vertical_margin=0.0, horizontal_margin=0.0, topk_neighbors=3):
     state = PhysicalState(*physical)
     axes = torch.eye(controls.shape[-1], device=controls.device, dtype=controls.dtype)
     commands = torch.cat((torch.zeros_like(controls.unsqueeze(-2)), controls.unsqueeze(-1) * axes), dim=-2)
-    # Add a mode axis before vector coordinates and after each scalar.
     expanded = PhysicalState(state.position.unsqueeze(-2), state.direction.unsqueeze(-2),
                              *(field.unsqueeze(-1) for field in state.tensors()[2:]))
     forecast = _forecast_command(expanded, commands, dense=dense)
@@ -471,7 +525,9 @@ def expected_mode_risk(physical, active, probabilities, controls, *, dense=False
             )
             minimum = torch.maximum(gaps.amin(dim=0), -gaps.amax(dim=0)).clamp_min(0.0)
             gap = torch.where(intersects, torch.minimum(gap, minimum), gap)
-        horizontal_band, vertical_band = _margin_bands(distance, gap, vertical_margin=vertical_margin)
+        horizontal_band, vertical_band = _margin_bands(
+            distance, gap, vertical_margin=vertical_margin, horizontal_margin=horizontal_margin,
+        )
         vertical_cost = vertical_band.sigmoid()
         pair_risk = (horizontal_band.sigmoid() * vertical_cost * weights).sum(dim=(-1, -2))
         maximum = pair_risk.masked_fill(~pairs, 0.0).amax(dim=-1)
@@ -479,7 +535,26 @@ def expected_mode_risk(physical, active, probabilities, controls, *, dense=False
             penetration = softplus(horizontal_band) / (SCALE.horizontal_radius / 600.0)
             pair_penetration = (penetration * vertical_cost * weights).sum(dim=(-1, -2))
             largest = pair_penetration.masked_fill(~pairs, 0.0).topk(
-                min(3, active.shape[-1]), dim=-1).values
+                min(int(topk_neighbors), active.shape[-1]), dim=-1).values
             maximum = maximum + 0.35 * largest.sum(dim=-1)
         risks.append(maximum)
     return 0.55 * risks[0] + 0.45 * risks[1]
+
+
+def expected_mode_risk(physical, active, probabilities, controls, *, dense=False, overlap=False,
+                       vertical_margin=0.0, horizontal_margin=0.0, topk_neighbors=3, heading_scale=1.0):
+    """Evaluate each aircraft pair under the actor's four action modes (optionally blended with multi-step heading)."""
+    base = _expected_mode_risk_single(
+        physical, active, probabilities, controls,
+        dense=dense, overlap=overlap, vertical_margin=vertical_margin,
+        horizontal_margin=horizontal_margin, topk_neighbors=topk_neighbors,
+    )
+    if heading_scale <= 1.0:
+        return base
+    scaled = torch.stack((controls[..., 0], controls[..., 1], controls[..., 2] * float(heading_scale)), dim=-1)
+    sustained = _expected_mode_risk_single(
+        physical, active, probabilities, scaled,
+        dense=dense, overlap=overlap, vertical_margin=vertical_margin,
+        horizontal_margin=horizontal_margin, topk_neighbors=topk_neighbors,
+    )
+    return 0.5 * base + 0.5 * sustained

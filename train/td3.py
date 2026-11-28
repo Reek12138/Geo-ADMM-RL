@@ -676,6 +676,10 @@ _OPTIONAL_ACTOR_KEY_MARKERS = (
     "speed_branch.",
     "altitude_branch.",
     "heading_branch.",
+    "encoder.embed_maneuver.",
+    "maneuver_to_router.",
+    "maneuver_to_heading.",
+    "maneuver_to_speed.",
 )
 
 
@@ -713,6 +717,7 @@ class TD3:
                  projection_weight_final=None, projection_decay_updates=0,
                  actor_q_weight_final=None, actor_q_ramp_updates=0,
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
+                 actor_risk_horizontal_margin=0.0, actor_risk_topk=3, actor_risk_heading_scale=1.0,
                  actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
                  critic_short_scale_weight=0.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
@@ -769,6 +774,9 @@ class TD3:
         self.actor_dense_risk = dense_risk if actor_dense_risk is None else bool(actor_dense_risk)
         self.actor_overlap_risk = overlap_risk if actor_overlap_risk is None else bool(actor_overlap_risk)
         self.actor_risk_vertical_margin = float(actor_risk_vertical_margin)
+        self.actor_risk_horizontal_margin = float(actor_risk_horizontal_margin)
+        self.actor_risk_topk = int(actor_risk_topk)
+        self.actor_risk_heading_scale = float(actor_risk_heading_scale)
         self.balanced_projection_loss = bool(balanced_projection_loss)
         self.hold_act_balanced_projection = bool(hold_act_balanced_projection)
         self.projection_hold_fraction = None if projection_hold_fraction is None else float(projection_hold_fraction)
@@ -985,11 +993,16 @@ class TD3:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
                         risk = expected_mode_risk(batch.physical, active, policy.logits.softmax(dim=-1), controls,
                                                   dense=self.actor_dense_risk, overlap=self.actor_overlap_risk,
-                                                  vertical_margin=self.actor_risk_vertical_margin)
+                                                  vertical_margin=self.actor_risk_vertical_margin,
+                                                  horizontal_margin=self.actor_risk_horizontal_margin,
+                                                  topk_neighbors=self.actor_risk_topk,
+                                                  heading_scale=self.actor_risk_heading_scale)
                     else:
                         risk = lookahead_risk(batch.physical, active, action[..., 4:],
                                               dense=self.actor_dense_risk, overlap=self.actor_overlap_risk,
-                                              vertical_margin=self.actor_risk_vertical_margin)
+                                              vertical_margin=self.actor_risk_vertical_margin,
+                                              horizontal_margin=self.actor_risk_horizontal_margin,
+                                              topk_neighbors=self.actor_risk_topk)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
                 saturated = None
                 if self.lnav_heading_max_overlap_degree > 0 and (

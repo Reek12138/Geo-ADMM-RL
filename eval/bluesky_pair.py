@@ -105,6 +105,9 @@ def _measure_steps(actor, directory, args, device, family, iterations):
         projection_options["observe_residuals"] = exchange.observe_residuals
     if getattr(args, "admm_schedule", "jacobi") == "colored":
         projection_options["colored_updates"] = True
+    if getattr(args, "infeasible_heading_escape", False):
+        projection_options["infeasible_heading_escape"] = True
+    gap_horizontal_progress = getattr(args, "gap_mpc_horizontal_progress", False)
     cfg = WorkerConfig(1, args.aircraft, 0.05, args.control_dt, args.max_steps, args.seed, True, family,
                        not args.control_frame_diagnostics,
                        timed_departures=getattr(args, "timed_departures", False),
@@ -168,6 +171,7 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 route_heading = corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
                 commands, before, after = plan_gap_maneuver(
                     env.physical, graph[-1] & live.unsqueeze(-1), commands, route_heading=route_heading,
+                    horizontal_progress=gap_horizontal_progress,
                 )
                 adjusted = commands.abs().amax(dim=-1).gt(1e-5).sum(dim=-1)
                 observations = torch.stack((live.long(), adjusted, before, after), dim=-1)
@@ -469,6 +473,10 @@ def build_parser():
                         help="Try a joint three-aircraft repair after pair search")
     parser.add_argument("--joint-layer-reserve", type=float, default=0.0,
                         help="Retain this existing vertical buffer in metres during three-aircraft repair")
+    parser.add_argument("--infeasible-heading-escape", action="store_true",
+                        help="Enable Tier-3 symmetric heading escape for aircraft left unresolved by speed/altitude/layer search")
+    parser.add_argument("--gap-mpc-horizontal-progress", action="store_true",
+                        help="Break co-altitude gap-MPC vertical shortfall ties using horizontal CPA penetration reduction")
     parser.add_argument("--ablation", action="store_true")
     parser.add_argument("--navdata-archive", type=Path)
     parser.add_argument("--navdata", type=Path, help="Reuse a navigation cache from the same native checkout and runtime")

@@ -4,7 +4,7 @@ from math import radians
 
 import torch
 
-from core.conflict_graph import _ball_interval, greedy_colors
+from core.conflict_graph import _ball_interval, closest_approach, greedy_colors
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, SCALE
 from envs.bluesky_safety import PhysicalState, _active_pairs, _forecast_command
 from envs.observations import LAYER
@@ -69,7 +69,7 @@ def _accelerated_vertical_clearance(z_a, vs_a, target_a, z_b, vs_b, target_b, lo
     return torch.maximum(minimum, -maximum).clamp_min(0.0)
 
 
-def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0):
+def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, return_horizontal_penetration=False):
     position = own.position[..., :2].unsqueeze(-2) - other.position[..., :2].unsqueeze(-3)
     a = own.direction[..., :2] * own.ground_speed.unsqueeze(-1)
     b = other.direction[..., :2] * other.ground_speed.unsqueeze(-1)
@@ -83,7 +83,13 @@ def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0):
     overlap = across & _active_pairs(active).unsqueeze(1)
     raw_shortfall = (LAYER - clearance).masked_fill(~overlap, 0.0).clamp_min(0.0)
     buf_shortfall = (LAYER + margin - clearance).masked_fill(~overlap, 0.0).clamp_min(0.0)
-    return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall
+    if not return_horizontal_penetration:
+        return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall
+    h_cpa, _, _ = closest_approach(position, velocity, SCALE.horizon)
+    h_pen = (SCALE.horizontal_radius + 500.0 - h_cpa).clamp_min(0.0).masked_fill(
+        ~(overlap & (buf_shortfall > 1e-4)), 0.0,
+    ) / SCALE.horizontal_radius
+    return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall, h_pen
 
 
 def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
@@ -99,7 +105,7 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
 
 
 def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None, return_conflict_mask=False,
-                      return_feasible_mask=False, tie_colors=None):
+                      return_feasible_mask=False, tie_colors=None, horizontal_progress=False):
     """Choose a decentralized gap-tick action from passive ADS-B tracks alone.
 
     Each aircraft relies exclusively on locally sensed tracks (no inter-aircraft
@@ -157,8 +163,18 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
 
     alternatives = _forecast_command(state, candidates, dense=False)
     alt_vs = true_vs.expand(-1, candidates.shape[1], -1)
-    raw_nom, buf_nom, below_nom = _predicted_clearance(alternatives, alt_vs, nominal, true_vs, active, margin=margin)
-    raw_sen, buf_sen, below_sen = _predicted_clearance(alternatives, alt_vs, sense_forecast, true_vs, active, margin=margin)
+    if horizontal_progress:
+        raw_nom, buf_nom, below_nom, hpen_nom = _predicted_clearance(
+            alternatives, alt_vs, nominal, true_vs, active, margin=margin, return_horizontal_penetration=True,
+        )
+        raw_sen, buf_sen, below_sen, hpen_sen = _predicted_clearance(
+            alternatives, alt_vs, sense_forecast, true_vs, active, margin=margin, return_horizontal_penetration=True,
+        )
+        h_pen = torch.maximum(hpen_nom, hpen_sen).sum(dim=-1)
+    else:
+        raw_nom, buf_nom, below_nom = _predicted_clearance(alternatives, alt_vs, nominal, true_vs, active, margin=margin)
+        raw_sen, buf_sen, below_sen = _predicted_clearance(alternatives, alt_vs, sense_forecast, true_vs, active, margin=margin)
+        h_pen = None
 
     raw_contacts = raw_nom | raw_sen
     buf_contacts = buf_nom | buf_sen
@@ -179,6 +195,9 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     raw_count = raw_contacts.sum(dim=-1)
     buf_count = buf_contacts.sum(dim=-1)
     penetration = shortfall.sum(dim=-1)
+    if h_pen is not None:
+        # Break co-altitude vertical-shortfall ties by reducing horizontal CPA penetration (enables early HDG escape).
+        penetration = penetration / LAYER + h_pen
     cost = (candidates.abs() * proposal.new_tensor([1.0, 2.0, 4.0])).sum(dim=-1)
 
     big_int = aircraft + 1
@@ -188,7 +207,18 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     permitted &= buf_count == masked_buf.amin(dim=1, keepdim=True)
     masked_pen = penetration.masked_fill(~permitted, float("inf"))
     permitted &= (penetration <= masked_pen.amin(dim=1, keepdim=True) + 1e-4)
-    choice = cost.masked_fill(~permitted, float("inf")).argmin(dim=1)
+    if h_pen is not None:
+        # Preserve exact left-right mirror symmetry: if +HDG and -HDG tie on permitted penetration/cost, prefer hold/proposal.
+        best_cost = cost.masked_fill(~permitted, float("inf"))
+        left_ok = permitted[:, -1, :]
+        right_ok = permitted[:, -2, :]
+        hdg_tie = left_ok & right_ok & ((penetration[:, -1, :] - penetration[:, -2, :]).abs() <= 1e-4)
+        best_cost = best_cost.clone()
+        best_cost[:, -1, :] = torch.where(hdg_tie, best_cost[:, -1, :] + 10.0, best_cost[:, -1, :])
+        best_cost[:, -2, :] = torch.where(hdg_tie, best_cost[:, -2, :] + 10.0, best_cost[:, -2, :])
+        choice = best_cost.argmin(dim=1)
+    else:
+        choice = cost.masked_fill(~permitted, float("inf")).argmin(dim=1)
 
     # For conflict-free aircraft, preserve safe heading-recovery proposals; otherwise hold.
     pure_heading = (proposal[..., 2].abs() > 0.05) & (proposal[..., :2].abs().amax(dim=-1) <= 1e-5)

@@ -3576,6 +3576,120 @@ def test_reobserve_at_scale_matches_traffic_graph_and_critic_short_scale_update(
     assert args.critic_short_scale_weight == pytest.approx(0.35)
 
 
+def test_v5_maneuver_clearance_risk_upgrade_and_horizontal_shield_escape(tmp_path):
+    from envs.bluesky_graph import ALTITUDE_REFERENCE, SCALE, traffic_graph
+    from envs.bluesky_safety import expected_mode_risk, protected_command
+    from eval.admm_gap_mpc import plan_gap_maneuver
+    from eval.bluesky_pair import build_parser as pair_parser
+    from models.graphformer import (
+        MANEUVER_CONTEXT_DIM, MANEUVER_ODD_DIM, Actor, maneuver_clearance_context, mirror_observations,
+    )
+    from train.bluesky_td3 import build_parser as train_parser
+    from train.td3 import _load_actor_state
+
+    # 1. maneuver_clearance_context exact mirror parity (10 odd + 14 even)
+    lat0, lon0 = 40.0, -75.0
+    lat = torch.tensor([[40.0, 40.04, 40.02, 39.97]])
+    lon = torch.tensor([[-75.06, -74.99, -74.95, -75.01]])
+    alt = torch.full((1, 4), ALTITUDE_REFERENCE)
+    hdg = torch.tensor([[90.0, 225.0, 270.0, 10.0]])
+    east = torch.tensor([[190.0, -135.0, -185.0, 30.0]])
+    north = torch.tensor([[0.0, -135.0, 10.0, 185.0]])
+    vert = torch.zeros_like(alt)
+    glat = torch.tensor([[40.0, 39.8, 40.02, 40.2]])
+    glon = torch.tensor([[-74.5, -75.3, -75.5, -74.9]])
+    lnav = torch.ones_like(alt)
+    active = torch.ones((1, 4), dtype=torch.bool)
+    cas = torch.full_like(alt, 185.0)
+    tas = torch.full_like(alt, 190.0)
+    g, phys = traffic_graph(
+        latitude=lat, longitude=lon, altitude=alt, heading=hdg, east=east, north=north, vertical=vert,
+        goal_latitude=glat, goal_longitude=glon, planned_altitude=alt, lnav=lnav, active=active,
+        center_latitude=lat0, center_longitude=lon0, airspace_half_km=150.0,
+        cas=cas, tas=tas, selected_altitude=alt, scale=SCALE, selected_altitude_observation=True,
+    )
+    mctx = maneuver_clearance_context(*g)
+    assert mctx.shape == (1, 4, MANEUVER_CONTEXT_DIM) and torch.isfinite(mctx).all()
+    mn, me = mirror_observations(g[0], g[1])
+    mctx_mir = maneuver_clearance_context(mn, me, g[2], g[3])
+    torch.testing.assert_close(mctx[..., :MANEUVER_ODD_DIM], -mctx_mir[..., :MANEUVER_ODD_DIM], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(mctx[..., MANEUVER_ODD_DIM:], mctx_mir[..., MANEUVER_ODD_DIM:], atol=1e-5, rtol=1e-5)
+
+    # 2. v4 -> v5 zero-init warm-start exact output parity + post-training mirror equivariance
+    torch.manual_seed(101)
+    v4_cfg = dict(decoupled_altitude=True, vertical_context=True, global_context=True, policy_refinement=True,
+                  horizontal_context=True, spatial_global_context=True, mode_conditioned_heads=True, encoder_layers=4)
+    v4_actor = Actor(width=32, equivariant_actor=True, **v4_cfg).eval()
+    v5_actor = Actor(width=32, equivariant_actor=True, maneuver_clearance=True, **v4_cfg).eval()
+    _load_actor_state(v5_actor, v4_actor.state_dict())
+    with torch.no_grad():
+        o4 = v4_actor(*g, deterministic=True)
+        o5 = v5_actor(*g, deterministic=True)
+        torch.testing.assert_close(o4.logits, o5.logits, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(o4.heading, o5.heading, atol=1e-5, rtol=1e-5)
+        # Perturb new v5 weights and verify exact mirror equivariance still holds
+        for name, param in v5_actor.named_parameters():
+            if "maneuver" in name:
+                param.normal_(0.0, 0.2)
+        p1 = v5_actor(*g, deterministic=True)
+        p2 = v5_actor(mn, me, g[2], g[3], deterministic=True)
+        torch.testing.assert_close(p1.logits, p2.logits, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(p1.heading, -p2.heading, atol=1e-5, rtol=1e-5)
+
+    # 3. Upgraded expected_mode_risk (horizontal_margin, topk_neighbors, heading_scale)
+    probs = torch.full((1, 4, 4), 0.25)
+    controls = torch.zeros((1, 4, 3), requires_grad=True)
+    r_base = expected_mode_risk(phys, active, probs, controls, dense=True, overlap=True, vertical_margin=3.0)
+    r_v5 = expected_mode_risk(phys, active, probs, controls, dense=True, overlap=True, vertical_margin=3.0,
+                              horizontal_margin=500.0, topk_neighbors=8, heading_scale=2.5)
+    assert torch.isfinite(r_v5).all() and (r_v5 >= r_base - 1e-5).all()
+    r_v5.mean().backward()
+    assert controls.grad is not None and torch.isfinite(controls.grad).all()
+
+    # 4. Gap-MPC horizontal_progress breaks co-altitude vertical-sandwich deadlock + exact mirror equivariance
+    # Aircraft 0 at z=91.44m sandwiched by ac1 at z=182.88m (above) and ac2 at z=0m (below), PLUS ac3 co-altitude offset!
+    pos_s = torch.tensor([[
+        [0.0, 0.0, 91.44],
+        [0.0, 2000.0, 182.88],
+        [0.0, -2000.0, 0.0],
+        [15000.0, 1500.0, 91.44],
+    ]])
+    dir_s = torch.tensor([[[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [-1.0, 0.0]]])
+    spd_s = torch.full((1, 4), 185.0)
+    vs_s = torch.zeros((1, 4))
+    phys_s = (pos_s, dir_s, spd_s, vs_s, spd_s, spd_s, pos_s[..., 2].clone())
+    prop_s = torch.zeros((1, 4, 3))
+    cmd_hp, _, _ = plan_gap_maneuver(phys_s, active, prop_s, horizontal_progress=True)
+    assert torch.isfinite(cmd_hp).all()
+    # Mirror X (reflect east-west): heading sign must flip cleanly
+    pos_m = pos_s.clone(); pos_m[..., 0] *= -1
+    dir_m = dir_s.clone(); dir_m[..., 0] *= -1
+    phys_m = (pos_m, dir_m, spd_s, vs_s, spd_s, spd_s, pos_m[..., 2].clone())
+    cmd_hp_m, _, _ = plan_gap_maneuver(phys_m, active, prop_s, horizontal_progress=True)
+    torch.testing.assert_close(cmd_hp[..., 2], -cmd_hp_m[..., 2], atol=1e-5, rtol=1e-5)
+
+    # 5. Tier-3 infeasible_heading_escape exact mirror equivariance + CLI parser flags
+    act7 = torch.zeros((1, 4, 7)); act7[..., 0] = 1.0
+    adj = ~torch.eye(4, dtype=torch.bool).unsqueeze(0)
+    c_orig, _ = protected_command(act7, phys_s, adj, active, None, 2, 0,
+                                  directional_heading=True, batched_layer_search=True, infeasible_heading_escape=True)
+    c_mir, _ = protected_command(act7, phys_m, adj, active, None, 2, 0,
+                                 directional_heading=True, batched_layer_search=True, infeasible_heading_escape=True)
+    torch.testing.assert_close(c_orig[..., 2], -c_mir[..., 2], atol=1e-5, rtol=1e-5)
+
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "v5"), "--v5-architecture",
+        "--actor-risk-horizontal-margin", "500", "--actor-risk-topk", "8", "--actor-risk-heading-scale", "2.5",
+    ])
+    assert targs.v5_architecture and targs.actor_risk_horizontal_margin == 500.0 and targs.actor_risk_topk == 8
+    pargs = pair_parser().parse_args([
+        "--baseline", str(tmp_path / "a.pt"), "--output", str(tmp_path / "o"),
+        "--infeasible-heading-escape", "--gap-mpc-horizontal-progress",
+    ])
+    assert pargs.infeasible_heading_escape and pargs.gap_mpc_horizontal_progress
+
+
+
 
 
 
