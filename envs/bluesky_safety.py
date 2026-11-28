@@ -234,10 +234,10 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible):
     best_cnt = masked_cnt.amin(dim=1, keepdim=True)
     ok = eligible & (conflict_count == best_cnt)
     score = min_dist.masked_fill(~ok, -float("inf"))
-    # Strict symmetry: only turn if left or right strictly improves min_dist over 0.0 (or breaks cnt tie) AND != each other.
+    # Strict symmetry: only turn if left or right meaningfully improves min_dist (>= 50 m) over 0.0 AND != each other.
     left_s, zero_s, right_s = score[:, 0], score[:, 1], score[:, 2]
-    turn_left = (left_s > zero_s + 1.0) & (left_s > right_s + 1.0)
-    turn_right = (right_s > zero_s + 1.0) & (right_s > left_s + 1.0)
+    turn_left = (left_s > zero_s + 50.0) & (left_s > right_s + 1.0)
+    turn_right = (right_s > zero_s + 50.0) & (right_s > left_s + 1.0)
     chosen_hdg = torch.where(turn_left, -1.0, torch.where(turn_right, 1.0, controls[..., 2]))
     # Only override aircraft that actually need escape and have an active unresolved conflict.
     apply = need & nominal_conflict.any(dim=-1)

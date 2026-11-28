@@ -87,7 +87,7 @@ def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, re
         return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall
     h_cpa, _, _ = closest_approach(position, velocity, SCALE.horizon)
     h_pen = (SCALE.horizontal_radius + 500.0 - h_cpa).clamp_min(0.0).masked_fill(
-        ~(overlap & (buf_shortfall > 1e-4)), 0.0,
+        ~(overlap & (raw_shortfall > 1e-4)), 0.0,
     ) / SCALE.horizontal_radius
     return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall, h_pen
 
@@ -191,29 +191,33 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     eligible = sense_ok & ~creates_new_contact
     eligible[:, 0, :] = True  # Hold is always an eligible fallback.
 
-    # Score conflicting aircraft lexicographically: raw contacts -> buffered contacts -> shortfall -> cost.
+    # Score conflicting aircraft lexicographically: raw contacts -> buffered contacts -> shortfall -> (horiz progress if raw>0) -> cost.
     raw_count = raw_contacts.sum(dim=-1)
     buf_count = buf_contacts.sum(dim=-1)
     penetration = shortfall.sum(dim=-1)
-    if h_pen is not None:
-        # Break co-altitude vertical-shortfall ties by reducing horizontal CPA penetration (enables early HDG escape).
-        penetration = penetration / LAYER + h_pen
     cost = (candidates.abs() * proposal.new_tensor([1.0, 2.0, 4.0])).sum(dim=-1)
 
     big_int = aircraft + 1
     masked_raw = raw_count.masked_fill(~eligible, big_int)
-    permitted = eligible & (raw_count == masked_raw.amin(dim=1, keepdim=True))
+    min_raw = masked_raw.amin(dim=1, keepdim=True)
+    permitted = eligible & (raw_count == min_raw)
     masked_buf = buf_count.masked_fill(~permitted, big_int)
     permitted &= buf_count == masked_buf.amin(dim=1, keepdim=True)
     masked_pen = penetration.masked_fill(~permitted, float("inf"))
     permitted &= (penetration <= masked_pen.amin(dim=1, keepdim=True) + 1e-4)
     if h_pen is not None:
-        # Preserve exact left-right mirror symmetry: if +HDG and -HDG tie on permitted penetration/cost, prefer hold/proposal.
-        best_cost = cost.masked_fill(~permitted, float("inf"))
+        # Strict lexicographic tier-4: ONLY when no candidate can clear all raw contacts (min_raw > 0),
+        # break vertical-shortfall ties by reducing horizontal CPA penetration (zero interference when min_raw == 0!).
+        still_raw = min_raw > 0
+        masked_hpen = h_pen.masked_fill(~permitted, float("inf"))
+        best_hpen = masked_hpen.amin(dim=1, keepdim=True)
+        h_permitted = permitted & (h_pen <= best_hpen + 1e-4)
+        permitted = torch.where(still_raw, h_permitted, permitted)
+        # Preserve exact left-right mirror symmetry on horizontal-escape ties.
+        best_cost = cost.masked_fill(~permitted, float("inf")).clone()
         left_ok = permitted[:, -1, :]
         right_ok = permitted[:, -2, :]
-        hdg_tie = left_ok & right_ok & ((penetration[:, -1, :] - penetration[:, -2, :]).abs() <= 1e-4)
-        best_cost = best_cost.clone()
+        hdg_tie = still_raw.squeeze(1) & left_ok & right_ok & ((h_pen[:, -1, :] - h_pen[:, -2, :]).abs() <= 1e-4)
         best_cost[:, -1, :] = torch.where(hdg_tie, best_cost[:, -1, :] + 10.0, best_cost[:, -1, :])
         best_cost[:, -2, :] = torch.where(hdg_tie, best_cost[:, -2, :] + 10.0, best_cost[:, -2, :])
         choice = best_cost.argmin(dim=1)
