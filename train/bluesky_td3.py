@@ -19,7 +19,7 @@ from envs.bluesky_graph import (
     SELECTED_ALTITUDE_NODE_FEATURE, ObservationProfile,
 )
 from envs.bluesky_safety import lookahead_risk, protected_command
-from envs.bluesky_traffic import FAMILIES, MIXTURE_NAMES
+from envs.bluesky_traffic import ALL_FAMILIES, FAMILIES, MIXTURE_NAMES
 from eval.admm_gap_mpc import corridor_recovery_heading, plan_gap_maneuver
 from train.td3 import (
     REPLAY_EVENTS, CollisionHorizon, CrossingExploration, DeviceReplay, MultiStepReturns, Rollout, TD3,
@@ -28,6 +28,7 @@ from train.td3 import (
 
 
 def _environment(args, device):
+    half_km = float(getattr(args, "airspace_half_km", 150.0))
     if args.plan in ("a", "native"):
         from envs.bluesky_workers import NativeWorkers, WorkerConfig
 
@@ -41,7 +42,8 @@ def _environment(args, device):
                               cross_track_observation=args.cross_track_observation,
                               far_conflict_observation=args.far_conflict_observation,
                               selected_altitude_observation=args.selected_altitude_observation,
-                              navdata=getattr(args, "navdata", None))
+                              navdata=getattr(args, "navdata", None),
+                              airspace_half_km=half_km)
         return NativeWorkers(args.workers, config, args.output, device)
 
     from bluesky.rl_gpu import B737PerfConfig, TorchVecEnvConfig
@@ -49,6 +51,7 @@ def _environment(args, device):
 
     config = TorchVecEnvConfig(num_envs=args.envs, max_aircraft=args.aircraft, sim_dt=args.sim_dt,
                                control_dt=args.control_dt, max_steps=args.max_steps, hdg_deadband_deg=0.25,
+                               airspace_half_km=half_km,
                                device=str(device), seed=args.seed, dtype=torch.float64 if args.physics64 else torch.float32)
     perf = None
     if args.performance_calibration:
@@ -1145,7 +1148,9 @@ def build_parser():
                         help="Number of learner updates after critic warmup to cosine-ramp actor Q weight")
     parser.add_argument("--window-terminal-events", action="store_true",
                         help="Propagate in-episode collision and arrival events across multi-step return windows for terminal replay")
-    parser.add_argument("--family", choices=FAMILIES, default="upstream")
+    parser.add_argument("--family", choices=ALL_FAMILIES, default="upstream")
+    parser.add_argument("--airspace-half-km", type=float, default=150.0,
+                        help="Airspace half-width in km for training environments (default 150.0)")
     parser.add_argument("--timed-departures", action="store_true")
     parser.add_argument("--correlated-yaw", action="store_true",
                         help="Align the sign of initial yaw for half of the yaw airspaces in the full mixture")

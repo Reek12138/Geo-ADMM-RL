@@ -14,7 +14,7 @@ from warnings import warn
 import torch
 
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, ObservationProfile
-from envs.bluesky_traffic import HELD_TOPOLOGIES
+from envs.bluesky_traffic import EXTENDED_SCENARIOS, HELD_TOPOLOGIES
 from envs.bluesky_safety import protected_command
 from envs.bluesky_workers import NativeWorkers, SEPARATION_FIELDS, WorkerConfig
 from eval.admm_communication import PACKET_SEED_OFFSET, DelayedPairExchange, PairExchange
@@ -101,13 +101,16 @@ def _measure_steps(actor, directory, args, device, family, iterations):
     if getattr(args, "admm_schedule", "jacobi") == "colored":
         projection_options["colored_updates"] = True
     cfg = WorkerConfig(1, args.aircraft, 0.05, args.control_dt, args.max_steps, args.seed, True, family,
-                       not args.control_frame_diagnostics, detection_metres=profile.detection_metres,
+                       not args.control_frame_diagnostics,
+                       timed_departures=getattr(args, "timed_departures", False),
+                       detection_metres=profile.detection_metres,
                        geodesic_navigation=profile.geodesic_navigation,
                        cross_track_observation=profile.cross_track_observation or use_mpc,
                        far_conflict_observation=profile.far_conflict_observation,
                        selected_altitude_observation=profile.selected_altitude_observation,
                        navdata=getattr(args, "navdata", None),
-                       include_potential=not getattr(args, "without_potential_edges", False))
+                       include_potential=not getattr(args, "without_potential_edges", False),
+                       airspace_half_km=getattr(args, "airspace_half_km", 150.0))
     directory.mkdir()
     env = NativeWorkers(args.seeds, cfg, directory, device, seed_stride=1)
     try:
@@ -308,8 +311,11 @@ def compare(args):
     parallel_pairs = getattr(args, "parallel_pairs", 1)
     if parallel_pairs < 1:
         raise ValueError("Parallel native evaluations must be positive")
-    if getattr(args, "track_yaw_recovery", False) and set(args.family) - {"yaw_plus15", "yaw_minus15"}:
+    if getattr(args, "track_yaw_recovery", False) and set(args.family) - {"yaw_plus15", "yaw_minus15", "gust_yaw_mixed"}:
         raise ValueError("Yaw recovery tracking requires the initial-yaw families")
+    airspace_half_km = getattr(args, "airspace_half_km", 150.0)
+    if not isfinite(airspace_half_km) or airspace_half_km <= 20.0:
+        raise ValueError("Airspace half-size must be finite and greater than 20 km")
     ablate_baseline = getattr(args, "ablate_baseline", False)
     if ablate_baseline and not (args.ablation and args.admm_k):
         raise ValueError("Baseline ablation requires paired projection and ablation")
@@ -351,6 +357,8 @@ def compare(args):
         "joint_layer_search": getattr(args, "joint_layer_search", False),
         "joint_layer_reserve_m": getattr(args, "joint_layer_reserve", 0.0),
         "parallel_pairs": parallel_pairs,
+        "airspace_half_km": airspace_half_km,
+        "timed_departures": getattr(args, "timed_departures", False),
         "graph_statistics": getattr(args, "graph_statistics", False),
         "yaw_recovery_protocol": ({"max_goal_heading_error_deg": 2, "consecutive_control_ticks": 3}
                                   if getattr(args, "track_yaw_recovery", False) else None),
@@ -370,23 +378,28 @@ def compare(args):
     ranges = {profile.detection_metres for profile in profiles.values()}
     report["detection_metres"] = next(iter(ranges)) if len(ranges) == 1 else None
     start = perf_counter()
-    for family in args.family:
-        results = {}
-        modes = [(name, name, args.admm_k) for name in policies]
-        if args.admm_k and args.ablation:
-            modes.extend((f"{name}_without_projection", name, 0)
-                         for name in policies if name != "baseline" or ablate_baseline)
-        jobs = [(label, (actors[name], args.output / f"{family}-{label}", args, device, family, iterations))
-                for label, name, iterations in modes]
-        for offset in range(0, len(jobs), parallel_pairs):
-            for label, outcome in _measure_batch(jobs[offset:offset + parallel_pairs]):
-                results[label] = outcome
-                report["families"][family] = {tag: results[tag] for tag, *_ in modes if tag in results}
-                report["execution_wall_seconds"] = perf_counter() - start
-                tmp = args.output / "comparison.tmp"
-                tmp.write_text(json.dumps(report, indent=2) + "\n")
-                tmp.replace(args.output / "comparison.json")
-                print(json.dumps({"family": family, "policy": label, **outcome}), flush=True)
+    modes = [(name, name, args.admm_k) for name in policies]
+    if args.admm_k and args.ablation:
+        modes.extend((f"{name}_without_projection", name, 0)
+                     for name in policies if name != "baseline" or ablate_baseline)
+    family_results = {family: {} for family in args.family}
+    all_jobs = [
+        ((family, label), (actors[name], args.output / f"{family}-{label}", args, device, family, iterations))
+        for family in args.family
+        for label, name, iterations in modes
+    ]
+    for offset in range(0, len(all_jobs), parallel_pairs):
+        for (family, label), outcome in _measure_batch(all_jobs[offset:offset + parallel_pairs]):
+            family_results[family][label] = outcome
+            report["families"] = {
+                fam: {tag: family_results[fam][tag] for tag, *_ in modes if tag in family_results[fam]}
+                for fam in args.family if family_results[fam]
+            }
+            report["execution_wall_seconds"] = perf_counter() - start
+            tmp = args.output / "comparison.tmp"
+            tmp.write_text(json.dumps(report, indent=2) + "\n")
+            tmp.replace(args.output / "comparison.json")
+            print(json.dumps({"family": family, "policy": label, **outcome}), flush=True)
 
 
 def build_parser():
@@ -394,8 +407,12 @@ def build_parser():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidates", type=Path, default=[], nargs="+")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--family", choices=FAMILIES + HELD_TOPOLOGIES, default=FAMILIES, nargs="+")
+    parser.add_argument("--family", choices=FAMILIES + HELD_TOPOLOGIES + EXTENDED_SCENARIOS, default=FAMILIES, nargs="+")
     parser.add_argument("--aircraft", type=int, default=12)
+    parser.add_argument("--airspace-half-km", type=float, default=150.0,
+                        help="Airspace half-width in km (e.g. 75 compact terminal, 150 standard, 250 wide)")
+    parser.add_argument("--timed-departures", action="store_true",
+                        help="Release multi-wave aircraft with staggered departure intervals during evaluation")
     parser.add_argument("--control-dt", type=float, default=6.0)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--seed", type=int, default=12001)

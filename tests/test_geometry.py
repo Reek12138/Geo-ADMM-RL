@@ -3124,6 +3124,123 @@ def test_protection_balanced_terminal_replay_and_v35_smoke(tmp_path):
         assert err == 0.0, f"Mirror error on {member.name}: {err}"
 
 
+def test_extended_scenarios_geometry_spawn_safety_and_mirror_pair():
+    from math import cos as mcos
+    from envs.bluesky_graph import METRES_PER_DEGREE, RADIANS
+    from envs.bluesky_traffic import EXTENDED_SCENARIOS, sample_routes
+
+    lat0, lon0 = 41.0, -92.5
+    mlon = METRES_PER_DEGREE * mcos(lat0 * RADIANS)
+
+    for family in EXTENDED_SCENARIOS:
+        for half_km in (75.0, 150.0, 250.0):
+            for aircraft in (8, 12, 24):
+                for timed in (False, True):
+                    rng = torch.Generator().manual_seed(1234)
+                    r = sample_routes(family, 6, aircraft, lat0, lon0, half_km, rng, "cpu",
+                                      timed_departures=timed)
+                    assert r.latitude.shape == (6, aircraft)
+                    assert torch.isfinite(r.latitude).all() and torch.isfinite(r.goal_latitude).all()
+                    # Check zero spawn collisions among t=0 active aircraft.
+                    spawn_now = r.active & (r.departure_seconds == 0.0)
+                    x = (r.longitude - lon0) * mlon
+                    y = (r.latitude - lat0) * METRES_PER_DEGREE
+                    pos = torch.stack((x, y), dim=-1)
+                    d_h = torch.linalg.vector_norm(pos.unsqueeze(-2) - pos.unsqueeze(-3), dim=-1)
+                    d_v = (r.altitude_ft.unsqueeze(-1) - r.altitude_ft.unsqueeze(-2)).abs()
+                    pairs = spawn_now.unsqueeze(-1) & spawn_now.unsqueeze(-2) & ~torch.eye(aircraft, dtype=torch.bool).unsqueeze(0)
+                    pre_collide = pairs & (d_h < 5000.0) & (d_v < 299.9)
+                    assert not pre_collide.any(), f"Pre-collision in {family} half={half_km} ac={aircraft} timed={timed}"
+
+    # Verify scenario-specific defining properties.
+    rng = torch.Generator().manual_seed(42)
+    mf = sample_routes("merge_funnel", 4, 12, lat0, lon0, 150.0, rng, "cpu")
+    gx = (mf.goal_longitude - lon0) * mlon
+    gy = (mf.goal_latitude - lat0) * METRES_PER_DEGREE
+    # All exits of a merge_funnel world cluster tightly within ~3.5 km along the single exit corridor.
+    exit_spread = torch.linalg.vector_norm(torch.stack((gx, gy), dim=-1) - torch.stack((gx, gy), dim=-1).mean(dim=1, keepdim=True), dim=-1)
+    assert exit_spread.max().item() < 2000.0
+
+    co = sample_routes("corridor_overtake", 4, 12, lat0, lon0, 150.0, torch.Generator().manual_seed(42), "cpu")
+    assert set(co.altitude_ft.unique().tolist()).issubset({20300.0, 20600.0})
+    # Leading waves (slots 0,1, 4,5, 8,9) slow (<230 kt), trailing waves (2,3, 6,7, 10,11) fast (>270 kt).
+    assert co.cas_kts[:, [0, 1, 4, 5]].max().item() <= 228.01
+    assert co.cas_kts[:, [2, 3, 6, 7]].min().item() >= 271.99
+
+    b2 = sample_routes("bottleneck_alt2", 4, 16, lat0, lon0, 150.0, torch.Generator().manual_seed(42), "cpu")
+    assert set(b2.altitude_ft.unique().tolist()).issubset({20300.0, 20600.0})
+    assert (b2.route_count == 8).all()
+
+    gy_r = sample_routes("gust_yaw_mixed", 8, 12, lat0, lon0, 150.0, torch.Generator().manual_seed(42), "cpu")
+    assert gy_r.yaw_deg.abs().min().item() >= 10.0 - 1e-4
+    assert gy_r.yaw_deg.abs().max().item() <= 22.0 + 1e-4
+    assert (gy_r.yaw_deg > 0).any() and (gy_r.yaw_deg < 0).any()
+
+    # ring_cw vs ring_ccw have opposite tangential angular momentum around center.
+    rcw = sample_routes("ring_cw", 4, 12, lat0, lon0, 150.0, torch.Generator().manual_seed(99), "cpu")
+    rccw = sample_routes("ring_ccw", 4, 12, lat0, lon0, 150.0, torch.Generator().manual_seed(99), "cpu")
+    def ang_mom(rt):
+        sx, sy = (rt.longitude - lon0) * mlon, (rt.latitude - lat0) * METRES_PER_DEGREE
+        ex, ey = (rt.goal_longitude - lon0) * mlon, (rt.goal_latitude - lat0) * METRES_PER_DEGREE
+        dx, dy = ex - sx, ey - sy
+        return (sx * dy - sy * dx).mean().item()
+    assert ang_mom(rcw) * ang_mom(rccw) < 0.0
+
+
+def test_extended_scenarios_plan_b_multiscale_rollout_and_benchmark_matrix(tmp_path):
+    import importlib.util
+    from eval.bluesky_pair import build_parser as pair_parser
+    from eval.multiscale_benchmark import DEFAULT_SAFETY, build_matrix
+    from envs.bluesky_traffic import EXTENDED_SCENARIOS
+
+    # Verify every cell in full and quick matrices parses cleanly with bluesky_pair parser.
+    for preset in ("quick", "full"):
+        cells = build_matrix(preset)
+        assert len(cells) >= 5
+        for cell in cells:
+            argv = [
+                "--baseline", str(tmp_path / "b.pt"), "--output", str(tmp_path / cell.name),
+                "--family", *cell.families, "--aircraft", str(cell.aircraft),
+                "--airspace-half-km", str(cell.airspace_half_km),
+                "--max-steps", str(cell.max_steps), "--seed", str(cell.seed), "--seeds", str(cell.seeds),
+                "--parallel-pairs", "6", *DEFAULT_SAFETY, *cell.extra_args,
+            ]
+            if cell.timed_departures:
+                argv.append("--timed-departures")
+            parsed = pair_parser().parse_args(argv)
+            assert parsed.airspace_half_km == cell.airspace_half_km
+            assert parsed.aircraft == cell.aircraft
+            if cell.name == "comm_loss30_period24_12ac":
+                assert parsed.admm_communication_period == 24.0
+                assert parsed.admm_packet_loss == 0.3
+
+    if importlib.util.find_spec("bluesky.rl_gpu") is None:
+        pytest.skip("bluesky.rl_gpu not available in PYTHONPATH")
+    from bluesky.rl_gpu import TorchVecEnvConfig
+    from envs.bluesky_plan_b import GeoTorchBlueSky
+
+    for family, half_km, aircraft, timed in (
+        ("merge_funnel", 75.0, 12, False),
+        ("corridor_overtake", 150.0, 16, False),
+        ("multi_hotspot", 250.0, 20, True),
+        ("ring_cw", 150.0, 12, False),
+        ("bottleneck_alt2", 150.0, 16, False),
+        ("gust_yaw_mixed", 150.0, 12, False),
+    ):
+        cfg = TorchVecEnvConfig(num_envs=4, max_aircraft=aircraft, sim_dt=0.5, control_dt=6.0, max_steps=30,
+                                airspace_half_km=half_km, device="cpu", seed=77)
+        env = GeoTorchBlueSky(cfg, family=family, timed_departures=timed,
+                              detection_metres=35000.0, cross_track_observation=True,
+                              selected_altitude_observation=True)
+        graph = env.reset()
+        assert torch.isfinite(graph[0]).all() and torch.isfinite(graph[1]).all()
+        zero_act = torch.zeros(4, aircraft, 3)
+        for _ in range(3):
+            graph, reward, done, info = env.step(zero_act)
+            assert torch.isfinite(graph[0]).all() and torch.isfinite(reward).all()
+
+
+
 
 
 

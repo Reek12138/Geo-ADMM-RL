@@ -35,6 +35,7 @@ class WorkerConfig:
     selected_altitude_observation: bool = False
     navdata: Path | None = None
     include_potential: bool = True
+    airspace_half_km: float = 150.0
 
 
 def _worker(connection, cfg, workdir):
@@ -52,6 +53,7 @@ def _worker(connection, cfg, workdir):
         env = GeoNativeBlueSky(BatchedBlueSkyConfig(
             num_envs=cfg.envs, aircraft_per_env=cfg.aircraft, sim_dt=cfg.dt, control_dt=cfg.control,
             max_steps=cfg.max_steps, hdg_deadband_deg=0.25, seed=cfg.seed,
+            airspace_half_km=cfg.airspace_half_km,
         ), workdir=workdir, family=cfg.family, timed_departures=cfg.timed_departures,
            detection_metres=cfg.detection_metres, geodesic_navigation=cfg.geodesic_navigation,
            correlated_yaw=cfg.correlated_yaw, training_yaw_degrees=cfg.training_yaw_degrees,

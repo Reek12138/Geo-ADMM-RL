@@ -12,9 +12,23 @@ FAMILIES = ("upstream", "mixed", "full_mixture", "crossing3", "crossing4", "cros
             "yaw_plus15", "yaw_minus15")
 MIXTURE_NAMES = ("crossing", "head_on", "yaw")
 HELD_TOPOLOGIES = ("crossing13", "crossing15", "crossing17")
+EXTENDED_SCENARIOS = (
+    "crossing8",
+    "merge_funnel",
+    "corridor_overtake",
+    "multi_hotspot",
+    "ring_cw",
+    "ring_ccw",
+    "bottleneck_alt2",
+    "gust_yaw_mixed",
+)
+ALL_FAMILIES = FAMILIES + HELD_TOPOLOGIES + EXTENDED_SCENARIOS
 _FIXED_ROUTE_COUNTS = {
-    "crossing3": 3, "crossing4": 4, "crossing6": 6, "crossing13": 13, "crossing15": 15,
-    "crossing17": 17, "head_on": 2, "yaw_plus15": 6, "yaw_minus15": 6,
+    "crossing3": 3, "crossing4": 4, "crossing6": 6, "crossing8": 8,
+    "crossing13": 13, "crossing15": 15, "crossing17": 17,
+    "head_on": 2, "yaw_plus15": 6, "yaw_minus15": 6,
+    "merge_funnel": 4, "corridor_overtake": 2, "multi_hotspot": 6,
+    "ring_cw": 6, "ring_ccw": 6, "bottleneck_alt2": 8, "gust_yaw_mixed": 6,
 }
 
 
@@ -33,12 +47,143 @@ class Routes:
     route_count: torch.Tensor
 
 
+def _sample_extended_scenario(family, envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+                              *, timed_departures=False):
+    slots = torch.arange(aircraft, device=device)
+    count = _FIXED_ROUTE_COUNTS[family]
+    routes = torch.full((envs, 1), min(count, aircraft), device=device)
+    fleet = torch.full((envs, 1), aircraft, device=device)
+    shape = (envs, aircraft)
+    radius = 1_000.0 * half_km
+    scale = min(max(half_km / 150.0, 0.5), 1.5)
+
+    def uniform(s, low, high):
+        return low + (high - low) * torch.rand(s, device=device, generator=rng, dtype=dtype)
+
+    base = uniform((envs, 1), 0.0, 2 * pi)
+    lane = slots % routes
+    wave = slots // routes
+    departure_seconds = torch.zeros(shape, device=device, dtype=dtype)
+    if timed_departures:
+        earlier = (lane.unsqueeze(-1) == lane.unsqueeze(-2)) & (slots.unsqueeze(-1) >= slots)
+        intervals = uniform(shape, 42.0, 70.0).masked_fill(slots < routes, 0.0)
+        departure_seconds = (earlier * intervals.unsqueeze(-2)).sum(dim=-1)
+        start_radius = radius * uniform((envs, 1), 0.54, 0.62)
+    else:
+        spacing = 11_000.0
+        start_radius = radius * uniform((envs, 1), 0.54, 0.62) + wave * spacing
+    start_radius = start_radius + uniform(shape, -800.0, 800.0)
+    goal_radius = radius * uniform((envs, 1), 0.70, 0.80)
+
+    if family == "merge_funnel":
+        fan = torch.tensor([-75.0, -25.0, 25.0, 75.0], device=device, dtype=dtype) * (pi / 180.0)
+        azimuth = base + fan[lane] + uniform(shape, -0.05, 0.05)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway_in = uniform(shape, -2_500.0 * scale, 2_500.0 * scale)
+        entrance = start_radius.unsqueeze(-1) * along + sway_in.unsqueeze(-1) * normal
+        base_along = torch.stack((base.sin(), base.cos()), dim=-1).expand(envs, aircraft, 2)
+        base_normal = torch.stack((base_along[..., 1], -base_along[..., 0]), dim=-1)
+        sway_out = uniform(shape, -1_500.0, 1_500.0)
+        exit_xy = -goal_radius.unsqueeze(-1) * base_along + sway_out.unsqueeze(-1) * base_normal
+        layer = torch.randint(0, 4, shape, device=device, generator=rng)
+        altitude = (20000 + 300 * layer).to(dtype=dtype)
+        cas = uniform(shape, 230.0, 270.0)
+        yaw = torch.zeros(shape, device=device, dtype=dtype)
+        category = torch.zeros((envs, 1), device=device, dtype=torch.long)
+    elif family == "corridor_overtake":
+        azimuth = base + pi * lane
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway = uniform(shape, -1_500.0, 1_500.0)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        exit_xy = -goal_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        layer = torch.randint(0, 2, shape, device=device, generator=rng)
+        altitude = (20300 + 300 * layer).to(dtype=dtype)
+        slow_cas = uniform(shape, 215.0, 228.0)
+        fast_cas = uniform(shape, 272.0, 288.0)
+        cas = torch.where((wave % 2 == 0).expand(shape), slow_cas, fast_cas)
+        yaw = torch.zeros(shape, device=device, dtype=dtype)
+        category = torch.ones((envs, 1), device=device, dtype=torch.long)
+    elif family == "multi_hotspot":
+        azimuth = base + 2 * pi * lane / routes + uniform(shape, -0.05, 0.05)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway = uniform(shape, -3_000.0 * scale, 3_000.0 * scale)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        axis = torch.stack((base.sin(), base.cos()), dim=-1).expand(envs, aircraft, 2)
+        perp = torch.stack((axis[..., 1], -axis[..., 0]), dim=-1)
+        hs_sign = torch.where((lane % 2 == 0).expand(shape), -1.0, 1.0).to(dtype=dtype)
+        hotspot = (0.20 * radius * hs_sign).unsqueeze(-1) * axis + uniform(shape, -2_500.0 * scale, 2_500.0 * scale).unsqueeze(-1) * perp
+        ray = hotspot - entrance
+        ray_dir = ray / ray.norm(dim=-1, keepdim=True).clamp_min(1.0)
+        exit_xy = hotspot + goal_radius.unsqueeze(-1) * ray_dir
+        layer = torch.randint(0, 4, shape, device=device, generator=rng)
+        altitude = (20000 + 300 * layer).to(dtype=dtype)
+        cas = uniform(shape, 235.0, 265.0)
+        yaw = torch.zeros(shape, device=device, dtype=dtype)
+        category = torch.zeros((envs, 1), device=device, dtype=torch.long)
+    elif family in ("ring_cw", "ring_ccw"):
+        azimuth = base + 2 * pi * lane / routes + uniform(shape, -0.05, 0.05)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sign = 1.0 if family == "ring_cw" else -1.0
+        ring_offset = sign * 6_500.0 * min(max(half_km / 150.0, 0.55), 1.4)
+        sway = ring_offset + uniform(shape, -800.0, 800.0)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        exit_xy = -goal_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        layer = torch.randint(0, 4, shape, device=device, generator=rng)
+        altitude = (20000 + 300 * layer).to(dtype=dtype)
+        cas = uniform(shape, 235.0, 265.0)
+        yaw = torch.zeros(shape, device=device, dtype=dtype)
+        category = torch.zeros((envs, 1), device=device, dtype=torch.long)
+    elif family == "bottleneck_alt2":
+        azimuth = base + 2 * pi * lane / routes + uniform(shape, -0.075, 0.075)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway = uniform(shape, -7_500.0 * scale, 7_500.0 * scale)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        exit_xy = -goal_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        layer = torch.randint(0, 2, shape, device=device, generator=rng)
+        altitude = (20300 + 300 * layer).to(dtype=dtype)
+        cas = uniform(shape, 235.0, 265.0)
+        yaw = torch.zeros(shape, device=device, dtype=dtype)
+        category = torch.zeros((envs, 1), device=device, dtype=torch.long)
+    elif family == "gust_yaw_mixed":
+        azimuth = base + 2 * pi * lane / routes + uniform(shape, -0.075, 0.075)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway = uniform(shape, -7_500.0 * scale, 7_500.0 * scale)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        exit_xy = -goal_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+        layer = torch.randint(0, 4, shape, device=device, generator=rng)
+        altitude = (20000 + 300 * layer).to(dtype=dtype)
+        cas = uniform(shape, 235.0, 265.0)
+        mag = uniform(shape, 10.0, 22.0)
+        sign = torch.where(uniform(shape, 0.0, 1.0) >= 0.5, 1.0, -1.0)
+        yaw = sign * mag
+        category = torch.full((envs, 1), 2, device=device, dtype=torch.long)
+    else:
+        raise ValueError(f"Unknown extended scenario: {family}")
+
+    metres_lon = METRES_PER_DEGREE * cos(center_lat * RADIANS)
+    lat = center_lat + entrance[..., 1] / METRES_PER_DEGREE
+    lon = center_lon + entrance[..., 0] / metres_lon
+    goal_lat = center_lat + exit_xy[..., 1] / METRES_PER_DEGREE
+    goal_lon = center_lon + exit_xy[..., 0] / metres_lon
+    return Routes(lat, lon, goal_lat, goal_lon, altitude, cas, yaw, slots < fleet, category.squeeze(-1),
+                  departure_seconds, routes.squeeze(-1))
+
+
 def sample_routes(family, envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype=torch.float32,
                   *, timed_departures=False, correlated_yaw=False, training_yaw_degrees=None):
-    if timed_departures and family != "full_mixture":
-        raise ValueError("Timed departures are enabled only for the full training mixture")
     if correlated_yaw and family != "full_mixture":
         raise ValueError("Correlated yaw is enabled only for the full training mixture")
+    if family in EXTENDED_SCENARIOS and family != "crossing8":
+        return _sample_extended_scenario(family, envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+                                         timed_departures=timed_departures)
+    if timed_departures and family not in ("full_mixture", *_FIXED_ROUTE_COUNTS):
+        raise ValueError("Timed departures require full_mixture or a fixed/extended traffic scenario")
     slots = torch.arange(aircraft, device=device)
     mixed = family in ("mixed", "full_mixture")
     category = torch.zeros((envs, 1), device=device, dtype=torch.long)
