@@ -285,7 +285,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     critic_events = torch.zeros(len(REPLAY_EVENTS), dtype=torch.long, device=device)
     actor_events = torch.zeros_like(critic_events)
     sampled_topology = torch.zeros((len(MIXTURE_NAMES), 9), dtype=torch.long, device=device)
-    mixed_traffic = args.family == "full_mixture"
+    mixed_traffic = args.family in ("full_mixture", "complex_mixture")
     outcomes_by_traffic = torch.zeros((len(MIXTURE_NAMES), len(initial_counts)), dtype=torch.long, device=device)
     unprotected = None
     step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
@@ -669,24 +669,25 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
 def train(args, *, monitor=None):
     if args.initialize_critic and not args.initialize:
         raise ValueError("Critic initialization needs an input checkpoint via --initialize")
-    if args.timed_departures and args.family != "full_mixture":
-        raise ValueError("Timed departures require the full mixture")
-    if args.correlated_yaw and args.family != "full_mixture":
-        raise ValueError("Correlated yaw requires the full mixture")
+    is_mixture = args.family in ("full_mixture", "complex_mixture")
+    if args.timed_departures and not is_mixture:
+        raise ValueError("Timed departures require the full or complex mixture")
+    if args.correlated_yaw and not is_mixture:
+        raise ValueError("Correlated yaw requires the full or complex mixture")
     if args.training_yaw_degrees is not None and (
-            args.plan == "b" or args.family != "full_mixture" or not 0 < args.training_yaw_degrees <= 20):
-        raise ValueError("Fixed training yaw requires the native full mixture and a magnitude in (0, 20]")
-    if args.stratified_replay and args.family != "full_mixture":
-        raise ValueError("Replay stratification requires full-mixture scenario labels")
+            args.plan == "b" or not is_mixture or not 0 < args.training_yaw_degrees <= 20):
+        raise ValueError("Fixed training yaw requires the native full/complex mixture and a magnitude in (0, 20]")
+    if args.stratified_replay and not is_mixture:
+        raise ValueError("Replay stratification requires full/complex-mixture scenario labels")
     if args.terminal_replay and not args.stratified_replay:
         raise ValueError("Terminal replay requires family-stratified replay")
     if args.topology_replay and not args.stratified_replay:
         raise ValueError("Topology replay requires family-stratified replay")
-    if args.head_on_anchor and (args.family != "full_mixture" or not args.anchor or not args.anchor_weight):
-        raise ValueError("Head-on anchoring requires a weighted anchor in the full mixture")
-    if args.anchor_families and (args.head_on_anchor or args.family != "full_mixture"
+    if args.head_on_anchor and (not is_mixture or not args.anchor or not args.anchor_weight):
+        raise ValueError("Head-on anchoring requires a weighted anchor in the full/complex mixture")
+    if args.anchor_families and (args.head_on_anchor or not is_mixture
                                 or not args.anchor or not args.anchor_weight):
-        raise ValueError("Family-specific anchoring requires one weighted anchor in the full mixture")
+        raise ValueError("Family-specific anchoring requires one weighted anchor in the full/complex mixture")
     if args.mirror_replay and (args.batch < 2 or args.batch % 2):
         raise ValueError("Mirrored replay needs an even batch with at least two airspaces")
     if args.safe_navigation_weight and not args.navigation_weight:
@@ -694,12 +695,12 @@ def train(args, *, monitor=None):
     if not isfinite(args.rollout_router_temperature) or args.rollout_router_temperature <= 0:
         raise ValueError("Rollout router sampling temperature must be positive and finite")
     if args.crossing_exploration_steps < 1 or (args.crossing_exploration_steps > 1
-            and (args.plan != "b" or args.family != "full_mixture")):
-        raise ValueError("Persistent crossing exploration requires Plan B full-mixture traffic")
+            and (args.plan != "b" or not is_mixture)):
+        raise ValueError("Persistent crossing exploration requires Plan B full/complex-mixture traffic")
     if not isfinite(args.cross_track_weight) or args.cross_track_weight < 0:
         raise ValueError("Cross-track weight must be nonnegative and finite")
-    if args.cross_track_weight and args.family != "full_mixture":
-        raise ValueError("Cross-track reward requires the full mixture")
+    if args.cross_track_weight and not is_mixture:
+        raise ValueError("Cross-track reward requires the full/complex mixture")
     if args.batched_layer_search and not args.admm_k:
         raise ValueError("Batched layer search requires ADMM projection")
     if args.joint_layer_search and not args.batched_layer_search:
