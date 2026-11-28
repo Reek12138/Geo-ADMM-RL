@@ -332,7 +332,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     actor_span = max(1, args.cosine_updates - warmup_updates)
                     actor_frac = min(max(0, learner.updates - (schedule_start + warmup_updates)) / actor_span, 1.0)
                     actor_scale = 0.1 + 0.9 * (1 + cos(pi * actor_frac)) / 2
-                    learner.actor_optimizer.param_groups[0]["lr"] = base_actor_lr * actor_scale
+                    for group in learner.actor_optimizer.param_groups:
+                        group["lr"] = base_actor_lr * group.get("lr_mult", 1.0) * actor_scale
                 will_update_actor = (learner.updates + 1 > learner.critic_warmup_updates) and (learner.updates % 2 == 1)
                 batch, actor_batch = replay.sample_for_learning(sampled_worlds, update_actor=will_update_actor)
                 if args.mirror_replay:
@@ -959,6 +960,8 @@ def train(args, *, monitor=None):
                   anchor_architecture=anchor_architecture,
                   anchor_equivariant=anchor_equivariant,
                   critic_short_scale_weight=critic_short_scale_weight,
+                  maneuver_lr_scale=getattr(args, "maneuver_lr_scale", 1.0),
+                  raw_collision_critic=getattr(args, "raw_collision_critic", False),
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1149,6 +1152,8 @@ def build_parser():
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--actor-learning-rate", type=float, default=None,
                         help="Optional separate learning rate for the actor optimizer")
+    parser.add_argument("--maneuver-lr-scale", type=float, default=1.0,
+                        help="Relative learning-rate multiplier for newly initialized v5 maneuver_clearance parameters (e.g. 10.0)")
     parser.add_argument("--critic-warmup-updates", type=int, default=0,
                         help="Update only the critics for this many learner steps before starting actor updates")
     parser.add_argument("--rollout-router-temperature", type=float, default=1.0,
@@ -1265,6 +1270,8 @@ def build_parser():
                         help="Delay replay until the next given number of decisions have been observed")
     parser.add_argument("--collision-critic-target", choices=("td", "observed"), default="td",
                         help="Learn collision risk by bootstrapping or from exact per-aircraft window outcomes")
+    parser.add_argument("--raw-collision-critic", action="store_true",
+                        help="Train collision_heads strictly on unprotected rollouts and penalize P_col(s, a_raw) directly in the actor without touching TwinCritic.value")
     parser.add_argument("--return-window", type=int, default=1,
                         help="Wait for this many decisions before value replay")
     parser.add_argument("--multi-step-return", action="store_true",

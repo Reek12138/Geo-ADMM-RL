@@ -719,7 +719,7 @@ class TD3:
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
                  actor_risk_horizontal_margin=0.0, actor_risk_topk=3, actor_risk_heading_scale=1.0,
                  actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
-                 critic_short_scale_weight=0.0):
+                 critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -728,7 +728,18 @@ class TD3:
         self.target_actor = deepcopy(self.actor).eval().requires_grad_(False)
         self.target_critic = deepcopy(self.critic).eval().requires_grad_(False)
         actor_lr = learning_rate if actor_learning_rate is None else actor_learning_rate
-        self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), lr=actor_lr)
+        self.maneuver_lr_scale = float(maneuver_lr_scale)
+        if self.maneuver_lr_scale != 1.0:
+            base_params = [p for n, p in self.actor.named_parameters() if "maneuver" not in n]
+            maneuver_params = [p for n, p in self.actor.named_parameters() if "maneuver" in n]
+            groups = [{"params": base_params, "lr": actor_lr, "lr_mult": 1.0}]
+            if maneuver_params:
+                groups.append({"params": maneuver_params, "lr": actor_lr * self.maneuver_lr_scale,
+                               "lr_mult": self.maneuver_lr_scale})
+            self.actor_optimizer = torch.optim.AdamW(groups)
+        else:
+            self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), lr=actor_lr)
+        self.raw_collision_critic = bool(raw_collision_critic)
         self.raw_value_heads = None
         critic_parameters = list(self.critic.parameters())
         if condition_raw_critic:
@@ -927,8 +938,13 @@ class TD3:
             critic_loss.backward()
         else:
             bce = F.binary_cross_entropy_with_logits
+            risk_mask = active
+            if self.raw_collision_critic and batch.unprotected is not None:
+                raw_active = active & batch.unprotected.unsqueeze(-1)
+                if raw_active.any():
+                    risk_mask = raw_active
             risk_loss = _active_mean(bce(logits1, risk_expected, reduction="none")
-                                     + bce(logits2, risk_expected, reduction="none"), active)
+                                     + bce(logits2, risk_expected, reduction="none"), risk_mask)
             self.collision_optimizer.zero_grad(set_to_none=True)
             (critic_loss + risk_loss).backward()
             torch.nn.utils.clip_grad_norm_(self.collision_heads.parameters(), 5.0)
@@ -960,17 +976,18 @@ class TD3:
                                                      batch.unprotected, gap_projector=gap_projector,
                                                      is_gap=current_gap)
                     critic_action = projected_action_ste(action, executed)
-                objective = self.critic.first(*batch.graph, critic_action, risk_head=collision_head)
-                if collision_head is not None:
+                use_proj_risk_head = None if self.raw_collision_critic else collision_head
+                objective = self.critic.first(*batch.graph, critic_action, risk_head=use_proj_risk_head)
+                if use_proj_risk_head is not None:
                     value, logits = objective
                     objective = value - self.collision_critic_weight * logits.sigmoid()
                 if self.raw_q_weight and actor_projector is not None:
                     raw_head = None if self.raw_value_heads is None else self.raw_value_heads[0]
                     if raw_head is not None:
                         raw_head.requires_grad_(False)
-                    raw_objective = self.critic.first(*batch.graph, action, risk_head=collision_head,
+                    raw_objective = self.critic.first(*batch.graph, action, risk_head=use_proj_risk_head,
                                                       raw_value_head=raw_head)
-                    if collision_head is not None:
+                    if use_proj_risk_head is not None:
                         raw_value, raw_logits = raw_objective
                         raw_objective = raw_value - self.collision_critic_weight * raw_logits.sigmoid()
                     if self.raw_value_heads is None:
@@ -988,6 +1005,11 @@ class TD3:
                 actor_q_w = self.current_actor_q_weight
                 if actor_q_w != 1.0:
                     actor_loss = actor_q_w * actor_loss
+                if self.raw_collision_critic and collision_head is not None:
+                    _, raw_col_logits = self.critic.first(*batch.graph, action, risk_head=collision_head)
+                    actor_loss = actor_loss + self.collision_critic_weight * _active_mean(
+                        raw_col_logits.sigmoid(), active,
+                    )
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)

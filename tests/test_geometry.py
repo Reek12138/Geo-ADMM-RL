@@ -3688,6 +3688,31 @@ def test_v5_maneuver_clearance_risk_upgrade_and_horizontal_shield_escape(tmp_pat
     ])
     assert pargs.infeasible_heading_escape and pargs.gap_mpc_horizontal_progress
 
+    # 6. Differential maneuver_lr_scale + raw_collision_critic update
+    lr_learner = TD3(
+        device="cpu", width=32, equivariant_actor=True, actor_architecture=dict(v5_actor.architecture_config),
+        actor_learning_rate=1e-5, maneuver_lr_scale=10.0,
+        collision_critic_weight=1.5, collision_critic_warmup=0, collision_critic_target="observed",
+        raw_collision_critic=True, critic_warmup_updates=0,
+    )
+    assert len(lr_learner.actor_optimizer.param_groups) == 2
+    assert lr_learner.actor_optimizer.param_groups[1]["lr"] == pytest.approx(1e-4)
+    a_act = torch.zeros(2, 4, 7); a_act[..., 0] = 1.0
+    g2 = tuple(torch.cat((x, x), dim=0) for x in g)
+    p2 = tuple(torch.cat((x, x), dim=0) for x in phys)
+    rb = Rollout(
+        g2, a_act, torch.zeros(2, 4), g2, torch.zeros(2, 4, dtype=torch.bool),
+        torch.zeros(2, 4, 3), torch.zeros(2, 4, dtype=torch.bool), p2,
+        torch.zeros(2, dtype=torch.long), torch.zeros(2, dtype=torch.long),
+        collision_aircraft=torch.zeros(2, 4, dtype=torch.bool),
+        observed_collision=torch.tensor([[False, False, False, False], [True, False, True, False]]),
+        unprotected=torch.tensor([False, True]), next_physical=p2,
+    )
+    cl1, _ = lr_learner.update(rb)
+    cl2, al2 = lr_learner.update(rb)
+    assert torch.isfinite(cl1) and torch.isfinite(cl2) and al2 is not None and torch.isfinite(al2)
+
+
 
 
 
