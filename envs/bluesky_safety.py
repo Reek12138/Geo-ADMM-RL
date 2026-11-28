@@ -197,8 +197,8 @@ def coordination_loss(action, physical, adjacency, active, consensus, iterations
     return loss
 
 
-def _infeasible_heading_escape(state, controls, active, aircraft_feasible):
-    """Tier-3 symmetric horizontal heading escape ONLY for aircraft unresolved by speed/altitude/layer search."""
+def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, imminent_horizon=65.0):
+    """Tier-3 symmetric horizontal heading escape ONLY for aircraft with imminent unresolved conflicts."""
     need = active & ~aircraft_feasible
     if not need.any():
         return controls
@@ -216,31 +216,54 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible):
     own_v = forecast.direction[..., :2] * forecast.ground_speed.unsqueeze(-1)  # [B, 3, N, 2]
     other_v = nominal.direction[..., :2] * nominal.ground_speed.unsqueeze(-1)  # [B, N, 2]
     dv = own_v.unsqueeze(-2) - other_v[:, None, None, :, :]  # [B, 3, N, N, 2]
-    dist, _, _ = closest_approach(rel, dv, SCALE.horizon)
+    dist, t_cpa, _ = closest_approach(rel, dv, SCALE.horizon)
 
     vert_sep = _vertical_separation(state, controls[..., 1])  # [B, N, N]
     watch = (_active_pairs(active) & ~vert_sep).unsqueeze(1)  # [B, 1, N, N]
     radius = SCALE.horizontal_radius + 20.0
     in_conflict = watch & (dist < radius)
     nominal_conflict = in_conflict[:, 1]  # index 1 is heading=0.0
-    creates_new = (in_conflict & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
+    imm_h = float(imminent_horizon)
+    imminent = in_conflict & (t_cpa <= imm_h)
+    has_imminent = imminent[:, 1].any(dim=-1)  # [B, N]
+
+    creates_new_any = (in_conflict & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
+    creates_new_imm = (imminent & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
+    # Under an imminent (<= imm_h) unresolved collision, allow escaping even if it glances a far (> imm_h) aircraft,
+    # while strictly forbidding creating any new imminent conflict; otherwise preserve full-horizon safety.
+    creates_new = torch.where(has_imminent.unsqueeze(1), creates_new_imm, creates_new_any)
     eligible = ~creates_new
     eligible[:, 1, :] = True  # heading=0 is always eligible fallback
 
+    imm_cnt = imminent.sum(dim=-1)  # [B, 3, N]
     conflict_count = in_conflict.sum(dim=-1)  # [B, 3, N]
+    imm_min_dist = dist.masked_fill(~(watch & (t_cpa <= imm_h)), float("inf")).amin(dim=-1)  # [B, 3, N]
     min_dist = dist.masked_fill(~watch, float("inf")).amin(dim=-1)  # [B, 3, N]
-    # Lexicographically minimize conflict count, then maximize min horizontal CPA distance; tie -> 0.0 (symmetric!).
-    masked_cnt = conflict_count.masked_fill(~eligible, aircraft + 1)
-    best_cnt = masked_cnt.amin(dim=1, keepdim=True)
-    ok = eligible & (conflict_count == best_cnt)
-    score = min_dist.masked_fill(~ok, -float("inf"))
-    # Strict symmetry: only turn if left or right meaningfully improves min_dist (>= 50 m) over 0.0 AND != each other.
-    left_s, zero_s, right_s = score[:, 0], score[:, 1], score[:, 2]
-    turn_left = (left_s > zero_s + 50.0) & (left_s > right_s + 1.0)
-    turn_right = (right_s > zero_s + 50.0) & (right_s > left_s + 1.0)
+
+    # Lexicographically prioritize imminent (<= imm_h) conflicts when present, then total conflicts, then CPA distance.
+    primary_cnt = torch.where(has_imminent.unsqueeze(1), imm_cnt, conflict_count)
+    masked_p = primary_cnt.masked_fill(~eligible, aircraft + 1)
+    best_p = masked_p.amin(dim=1, keepdim=True)
+    ok = eligible & (primary_cnt == best_p)
+
+    still_imm = has_imminent.unsqueeze(1) & (best_p > 0)
+    masked_c = conflict_count.masked_fill(~ok, aircraft + 1)
+    best_c = masked_c.amin(dim=1, keepdim=True)
+    ok = torch.where(still_imm, ok, ok & (conflict_count == best_c))
+
+    dist_metric = torch.where(still_imm, imm_min_dist, min_dist)
+    l_ok, z_ok, r_ok = ok[:, 0], ok[:, 1], ok[:, 2]
+    l_d = dist_metric[:, 0].masked_fill(~l_ok, -float("inf"))
+    z_d = dist_metric[:, 1].masked_fill(~z_ok, -float("inf"))
+    r_d = dist_metric[:, 2].masked_fill(~r_ok, -float("inf"))
+    # Strict symmetry: when heading=0 ties on count, require >= 50 m CPA improvement; exact left-right ties stay 0.0.
+    margin = torch.where(z_ok, 50.0, 0.0)
+    turn_left = l_ok & (l_d > z_d + margin) & ((~r_ok) | (l_d > r_d + 1.0))
+    turn_right = r_ok & (r_d > z_d + margin) & ((~l_ok) | (r_d > l_d + 1.0))
     chosen_hdg = torch.where(turn_left, -1.0, torch.where(turn_right, 1.0, controls[..., 2]))
-    # Only override aircraft that actually need escape and have an active unresolved conflict.
-    apply = need & nominal_conflict.any(dim=-1)
+    # Only override aircraft that actually need escape AND have an imminent (<= imm_h) unresolved conflict
+    # (prevents premature far-range lateral detours that cause corridor exits or disrupt vertical synchronization).
+    apply = need & has_imminent
     out = controls.clone()
     out[..., 2] = torch.where(apply, chosen_hdg, controls[..., 2])
     return out

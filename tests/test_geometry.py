@@ -3713,6 +3713,66 @@ def test_v5_maneuver_clearance_risk_upgrade_and_horizontal_shield_escape(tmp_pat
     assert torch.isfinite(cl1) and torch.isfinite(cl2) and al2 is not None and torch.isfinite(al2)
 
 
+def test_s52_imminent_escape_and_distill_heading_escape(tmp_path):
+    from envs.bluesky_safety import PhysicalState, _infeasible_heading_escape
+    from eval.admm_gap_mpc import plan_gap_maneuver
+    from train.bluesky_td3 import build_parser as train_parser
+
+    # 1. Imminent (~20 s) co-altitude collision + far (~125 s) bystander on the escape side:
+    # ac0 at (0, 0) heading east (+x), ac1 at (7400, 1200) heading west (-x) -> imminent ~20 s CPA=1200 m (turn right/south increases CPA!),
+    # ac2 at (46000, -5200) heading west (-x) -> far ~125 s bystander along the south/right escape line!
+    pos = torch.tensor([[
+        [0.0, 0.0, 91.44],
+        [7400.0, 1200.0, 91.44],
+        [46000.0, -5200.0, 91.44],
+    ]])
+    vel_dir = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0]]])
+    spd = torch.full((1, 3), 185.0)
+    vs = torch.zeros((1, 3))
+    phys = (pos, vel_dir, spd, vs, spd, spd, pos[..., 2].clone())
+    active = torch.ones((1, 3), dtype=torch.bool)
+    infeas = torch.tensor([[False, True, True]])
+    controls = torch.zeros((1, 3, 3))
+    escaped = _infeasible_heading_escape(PhysicalState(*phys), controls, active, infeas)
+    assert abs(float(escaped[0, 0, 2])) == 1.0  # must escape the imminent 20 s crash despite far 125 s bystander!
+    # Mirror X (reflect east-west): heading sign must flip cleanly
+    pos_m = pos.clone(); pos_m[..., 0] *= -1
+    dir_m = vel_dir.clone(); dir_m[..., 0] *= -1
+    phys_m = (pos_m, dir_m, spd, vs, spd, spd, pos_m[..., 2].clone())
+    escaped_m = _infeasible_heading_escape(PhysicalState(*phys_m), controls, active, infeas)
+    torch.testing.assert_close(escaped[..., 2], -escaped_m[..., 2], atol=1e-5, rtol=1e-5)
+
+    # 2. Exact colinear symmetry tie in both _infeasible_heading_escape and plan_gap_maneuver -> must output 0.0 heading!
+    pos_sym = torch.tensor([[
+        [0.0, 0.0, 91.44],
+        [0.0, 10000.0, 91.44],
+        [0.0, 5000.0, 182.88],
+        [0.0, 5000.0, 0.0],
+    ]])
+    dir_sym = torch.tensor([[[0.0, 1.0], [0.0, -1.0], [0.0, -1.0], [0.0, -1.0]]])
+    spd4 = torch.full((1, 4), 185.0)
+    vs4 = torch.zeros((1, 4))
+    phys_sym = (pos_sym, dir_sym, spd4, vs4, spd4, spd4, pos_sym[..., 2].clone())
+    act4 = torch.ones((1, 4), dtype=torch.bool)
+    esc_sym = _infeasible_heading_escape(PhysicalState(*phys_sym), torch.zeros((1, 4, 3)), act4, torch.zeros((1, 4), dtype=torch.bool))
+    assert float(esc_sym[0, 0, 2]) == 0.0
+    cmd_sym, hold_c, plan_c = plan_gap_maneuver(phys_sym, act4, torch.zeros((1, 4, 3)), horizontal_progress=True)
+    assert float(cmd_sym[0, 0, 2]) == 0.0 and int(plan_c) <= int(hold_c)
+
+    # 3. Asymmetric gap-MPC horizontal_progress mirror equivariance + zero prediction failure
+    cmd_a, hc_a, pc_a = plan_gap_maneuver(phys, active, torch.zeros((1, 3, 3)), horizontal_progress=True)
+    cmd_m, hc_m, pc_m = plan_gap_maneuver(phys_m, active, torch.zeros((1, 3, 3)), horizontal_progress=True)
+    torch.testing.assert_close(cmd_a[..., 2], -cmd_m[..., 2], atol=1e-5, rtol=1e-5)
+    assert int(pc_a) <= int(hc_a) and int(pc_m) <= int(hc_m)
+
+    # 4. --distill-heading-escape CLI flag
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "v51"), "--v5-architecture",
+        "--maneuver-lr-scale", "12.0", "--raw-collision-critic", "--distill-heading-escape",
+    ])
+    assert targs.distill_heading_escape and targs.maneuver_lr_scale == 12.0 and targs.raw_collision_critic
+
+
 
 
 

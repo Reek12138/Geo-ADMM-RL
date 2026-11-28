@@ -19,7 +19,7 @@ from envs.bluesky_graph import (
     CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SCALE, SELECTED_ALTITUDE_EDGE_FEATURES,
     SELECTED_ALTITUDE_NODE_FEATURE, ObservationProfile,
 )
-from envs.bluesky_safety import lookahead_risk, protected_command
+from envs.bluesky_safety import PhysicalState, _infeasible_heading_escape, lookahead_risk, protected_command
 from envs.bluesky_traffic import ALL_FAMILIES, FAMILIES, MIXTURE_NAMES
 from eval.admm_gap_mpc import corridor_recovery_heading, plan_gap_maneuver
 from train.td3 import (
@@ -296,9 +296,11 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     equivariant_distill_teacher = getattr(args, "equivariant_distill_teacher", False)
     zero_proposal_distill_teacher = getattr(args, "zero_proposal_distill_teacher", False)
     distill_act_only = getattr(args, "distill_act_only", False)
+    distill_heading_escape = getattr(args, "distill_heading_escape", False)
     intervention_penalty = float(getattr(args, "intervention_penalty", 0.05))
     shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
     gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
+    heading_escape_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_heading_escape else None
     step_projection_rng = None
     if args.unprotected_rollout_fraction:
         projection_rng = torch.Generator(device=device).manual_seed(args.seed + 19)
@@ -432,6 +434,20 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     teacher, distill_ok = teacher_proj(
                         teacher_action, physical, graph[2], graph[3], teacher_consensus, tie_colors=obs_colors,
                     )
+                if distill_heading_escape:
+                    escaped = _infeasible_heading_escape(
+                        PhysicalState(*physical), teacher, graph[3], distill_ok, imminent_horizon=120.0,
+                    )
+                    lnav_blocked = graph[0][..., 8] > 0.5
+                    if lnav_max_overlap > 0:
+                        lnav_blocked = lnav_blocked & (converging_neighbor_degree(graph) <= lnav_max_overlap)
+                    hdg_escaped = graph[3] & ~distill_ok & ~lnav_blocked & (escaped[..., 2].abs() > 0.5)
+                    if hdg_escaped.any():
+                        pure_hdg = torch.zeros_like(teacher)
+                        pure_hdg[..., 2] = escaped[..., 2]
+                        teacher = torch.where(hdg_escaped.unsqueeze(-1), pure_hdg, teacher)
+                        distill_ok = distill_ok | hdg_escaped
+                        heading_escape_labels_recorded += hdg_escaped.sum()
             else:
                 teacher = executed
                 distill_ok = aircraft_feasible if per_aircraft_distill_feasible else feasible
@@ -459,7 +475,11 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 teacher, _, _, distill_in_conflict, distill_gap_feasible = plan_gap_maneuver(
                     physical, graph[3], gap_proposal, margin=teacher_gap_margin, route_heading=route_heading,
                     return_conflict_mask=True, return_feasible_mask=True, tie_colors=obs_colors,
+                    horizontal_progress=distill_heading_escape, imminent_horizon=120.0,
                 )
+                if distill_heading_escape:
+                    gap_hdg_escaped = distill_in_conflict & ~distill_gap_feasible & (teacher[..., 2].abs() > 0.5)
+                    distill_gap_feasible = distill_gap_feasible | gap_hdg_escaped
             else:
                 teacher = executed
                 distill_in_conflict = in_conflict
@@ -516,6 +536,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             if distill_act_only:
                 learned_projection = learned_projection & (teacher.abs().amax(dim=-1) > 0.01)
             gap_mpc_labels_recorded += learned_projection.sum()
+            if heading_escape_labels_recorded is not None:
+                heading_escape_labels_recorded += (learned_projection & (teacher[..., 2].abs() > 0.5)).sum()
         category = info.get("category")
         if category is None:
             category = torch.zeros_like(done, dtype=torch.long)
@@ -604,6 +626,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 result["sampled_unprotected_projection_labels"] = int(shadow_labels_sampled)
             if gap_mpc_labels_recorded is not None:
                 result["recorded_gap_mpc_projection_labels"] = int(gap_mpc_labels_recorded)
+            if heading_escape_labels_recorded is not None:
+                result["recorded_heading_escape_labels"] = int(heading_escape_labels_recorded)
             if args.anchor:
                 result["anchor_weight"] = learner.current_anchor_weight
             if getattr(args, "projection_decay_updates", 0) > 0:
@@ -1221,6 +1245,8 @@ def build_parser():
                         help="Compute the equivariant teacher from zero speed/altitude proposals and zero layer margin to eliminate proximal-echo micro-nudges")
     parser.add_argument("--distill-act-only", action="store_true",
                         help="Only record projection distillation labels where the teacher actively maneuvers (prevents HOLD poisoning of proactive long-range/speed actions)")
+    parser.add_argument("--distill-heading-escape", action="store_true",
+                        help="Distill mirror-symmetric S5.1/S5.2 horizontal heading escapes into the actor on vertically saturated conflicts without altering executed rollout safety")
     parser.add_argument("--balanced-projection-loss", action="store_true",
                         help="Macro-average projection classification and regression losses equally across present action modes")
     parser.add_argument("--hold-act-balanced-projection", action="store_true",

@@ -69,7 +69,8 @@ def _accelerated_vertical_clearance(z_a, vs_a, target_a, z_b, vs_b, target_b, lo
     return torch.maximum(minimum, -maximum).clamp_min(0.0)
 
 
-def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, return_horizontal_penetration=False):
+def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, return_horizontal_penetration=False,
+                         imminent_horizon=65.0):
     position = own.position[..., :2].unsqueeze(-2) - other.position[..., :2].unsqueeze(-3)
     a = own.direction[..., :2] * own.ground_speed.unsqueeze(-1)
     b = other.direction[..., :2] * other.ground_speed.unsqueeze(-1)
@@ -86,10 +87,13 @@ def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, re
     if not return_horizontal_penetration:
         return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall
     h_cpa, _, _ = closest_approach(position, velocity, SCALE.horizon)
-    h_pen = (SCALE.horizontal_radius + 500.0 - h_cpa).clamp_min(0.0).masked_fill(
-        ~(overlap & (raw_shortfall > 1e-4)), 0.0,
+    raw_mask = overlap & (raw_shortfall > 1e-4)
+    imm_mask = raw_mask & (lo <= float(imminent_horizon))
+    h_weight = torch.where(imm_mask, 2.0, 1.0)
+    h_pen = h_weight * (SCALE.horizontal_radius + 500.0 - h_cpa).clamp_min(0.0).masked_fill(
+        ~raw_mask, 0.0,
     ) / SCALE.horizontal_radius
-    return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall, h_pen
+    return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall, h_pen, imm_mask
 
 
 def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
@@ -105,7 +109,7 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
 
 
 def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None, return_conflict_mask=False,
-                      return_feasible_mask=False, tie_colors=None, horizontal_progress=False):
+                      return_feasible_mask=False, tie_colors=None, horizontal_progress=False, imminent_horizon=65.0):
     """Choose a decentralized gap-tick action from passive ADS-B tracks alone.
 
     Each aircraft relies exclusively on locally sensed tracks (no inter-aircraft
@@ -164,21 +168,31 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     alternatives = _forecast_command(state, candidates, dense=False)
     alt_vs = true_vs.expand(-1, candidates.shape[1], -1)
     if horizontal_progress:
-        raw_nom, buf_nom, below_nom, hpen_nom = _predicted_clearance(
+        raw_nom, buf_nom, below_nom, hpen_nom, imm_nom = _predicted_clearance(
             alternatives, alt_vs, nominal, true_vs, active, margin=margin, return_horizontal_penetration=True,
+            imminent_horizon=imminent_horizon,
         )
-        raw_sen, buf_sen, below_sen, hpen_sen = _predicted_clearance(
+        raw_sen, buf_sen, below_sen, hpen_sen, imm_sen = _predicted_clearance(
             alternatives, alt_vs, sense_forecast, true_vs, active, margin=margin, return_horizontal_penetration=True,
+            imminent_horizon=imminent_horizon,
         )
         h_pen = torch.maximum(hpen_nom, hpen_sen).sum(dim=-1)
+        imm_contacts = imm_nom | imm_sen
     else:
         raw_nom, buf_nom, below_nom = _predicted_clearance(alternatives, alt_vs, nominal, true_vs, active, margin=margin)
         raw_sen, buf_sen, below_sen = _predicted_clearance(alternatives, alt_vs, sense_forecast, true_vs, active, margin=margin)
         h_pen = None
+        imm_contacts = None
 
     raw_contacts = raw_nom | raw_sen
     buf_contacts = buf_nom | buf_sen
     shortfall = torch.maximum(below_nom, below_sen)
+
+    # Score counts before eligibility so imminent-trade can preserve total 150 s raw_count <= hold_raw_count.
+    raw_count = raw_contacts.sum(dim=-1)
+    buf_count = buf_contacts.sum(dim=-1)
+    penetration = shortfall.sum(dim=-1)
+    cost = (candidates.abs() * proposal.new_tensor([1.0, 2.0, 4.0])).sum(dim=-1)
 
     # Enforce deterministic vertical sense and prohibit introducing contacts with clear neighbors.
     cand_alt = candidates[..., 1]
@@ -188,39 +202,54 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     sense_ok &= ~(want_up.unsqueeze(1) & want_down.unsqueeze(1) & (cand_alt.abs() > 1e-5))
     clear_neighbors = ~nominal_conflict.unsqueeze(1)
     creates_new_contact = (raw_contacts & clear_neighbors).any(dim=-1)
-    eligible = sense_ok & ~creates_new_contact
+    if imm_contacts is not None:
+        imm_count = imm_contacts.sum(dim=-1)
+        hold_raw = raw_count[:, 0:1, :]
+        hold_imm = imm_count[:, 0:1, :]
+        has_imm_raw = hold_imm > 0
+        creates_imm_new = (imm_contacts & clear_neighbors).any(dim=-1)
+        # Allow trading away an imminent (<= 60 s) raw conflict for a far (> 60 s) contact ONLY when
+        # total 150 s raw_count does not increase above HOLD (preserves 0 prediction failures!).
+        imminent_trade_ok = has_imm_raw & ~creates_imm_new & (imm_count < hold_imm) & (raw_count <= hold_raw)
+        eligible = sense_ok & (~creates_new_contact | imminent_trade_ok)
+    else:
+        imm_count = None
+        has_imm_raw = None
+        eligible = sense_ok & ~creates_new_contact
     eligible[:, 0, :] = True  # Hold is always an eligible fallback.
 
-    # Score conflicting aircraft lexicographically: raw contacts -> buffered contacts -> shortfall -> (horiz progress if raw>0) -> cost.
-    raw_count = raw_contacts.sum(dim=-1)
-    buf_count = buf_contacts.sum(dim=-1)
-    penetration = shortfall.sum(dim=-1)
-    cost = (candidates.abs() * proposal.new_tensor([1.0, 2.0, 4.0])).sum(dim=-1)
-
+    # Score conflicting aircraft lexicographically: (imminent raw) -> raw -> buffered -> shortfall -> (horiz progress if raw>0) -> cost.
     big_int = aircraft + 1
-    masked_raw = raw_count.masked_fill(~eligible, big_int)
+    if imm_count is not None:
+        masked_imm = imm_count.masked_fill(~eligible, big_int)
+        min_imm = masked_imm.amin(dim=1, keepdim=True)
+        imm_permitted = eligible & (imm_count == min_imm)
+        base_permitted = torch.where(has_imm_raw, imm_permitted, eligible)
+    else:
+        base_permitted = eligible
+    masked_raw = raw_count.masked_fill(~base_permitted, big_int)
     min_raw = masked_raw.amin(dim=1, keepdim=True)
-    permitted = eligible & (raw_count == min_raw)
+    permitted = base_permitted & (raw_count == min_raw)
     masked_buf = buf_count.masked_fill(~permitted, big_int)
     permitted &= buf_count == masked_buf.amin(dim=1, keepdim=True)
     masked_pen = penetration.masked_fill(~permitted, float("inf"))
     permitted &= (penetration <= masked_pen.amin(dim=1, keepdim=True) + 1e-4)
     if h_pen is not None:
-        # Strict lexicographic tier-4: ONLY when no candidate can clear all raw contacts (min_raw > 0),
-        # break vertical-shortfall ties by reducing horizontal CPA penetration (zero interference when min_raw == 0!).
-        still_raw = min_raw > 0
+        # Strict lexicographic tier-4: ONLY when an imminent (<= imminent_horizon) raw contact remains unresolved,
+        # break vertical-shortfall ties by reducing horizontal CPA penetration (zero interference on far conflicts!).
+        still_raw = (min_raw > 0) & has_imm_raw
         masked_hpen = h_pen.masked_fill(~permitted, float("inf"))
         best_hpen = masked_hpen.amin(dim=1, keepdim=True)
         h_permitted = permitted & (h_pen <= best_hpen + 1e-4)
         permitted = torch.where(still_raw, h_permitted, permitted)
-        # Preserve exact left-right mirror symmetry on horizontal-escape ties.
-        best_cost = cost.masked_fill(~permitted, float("inf")).clone()
+        # Preserve exact left-right mirror symmetry on horizontal-escape ties (even when HOLD is not permitted).
+        best_cost = cost.masked_fill(~permitted, float("inf"))
+        choice = best_cost.argmin(dim=1)
         left_ok = permitted[:, -1, :]
         right_ok = permitted[:, -2, :]
-        hdg_tie = still_raw.squeeze(1) & left_ok & right_ok & ((h_pen[:, -1, :] - h_pen[:, -2, :]).abs() <= 1e-4)
-        best_cost[:, -1, :] = torch.where(hdg_tie, best_cost[:, -1, :] + 10.0, best_cost[:, -1, :])
-        best_cost[:, -2, :] = torch.where(hdg_tie, best_cost[:, -2, :] + 10.0, best_cost[:, -2, :])
-        choice = best_cost.argmin(dim=1)
+        picked_hdg = (choice == candidates.shape[1] - 1) | (choice == candidates.shape[1] - 2)
+        hdg_tie = left_ok & right_ok & ((h_pen[:, -1, :] - h_pen[:, -2, :]).abs() <= 1e-4)
+        choice = torch.where(picked_hdg & hdg_tie, torch.zeros_like(choice), choice)
     else:
         choice = cost.masked_fill(~permitted, float("inf")).argmin(dim=1)
 
