@@ -3414,6 +3414,43 @@ def test_heterogeneous_fleet_sensing_horizon_and_complex_airspace(tmp_path):
         assert torch.isfinite(graph[0]).all() and torch.isfinite(reward).all()
 
 
+def test_equivariant_anchor_and_distill_act_only(tmp_path):
+    from models.graphformer import mirror_observations
+    from train.bluesky_td3 import build_parser, train
+
+    torch.manual_seed(77)
+    ref = Actor(width=32, equivariant_actor=True, horizontal_context=True, spatial_global_context=True,
+                mode_conditioned_heads=True, encoder_layers=4)
+    learner = TD3(
+        device="cpu", width=32, equivariant_actor=True,
+        actor_architecture=dict(ref.architecture_config),
+        anchor_state=ref.state_dict(), anchor_weight=0.1,
+        anchor_architecture=dict(ref.architecture_config),
+        anchor_equivariant=True,
+    )
+    assert learner.anchor is not None and learner.anchor.equivariant_actor is True
+    node = torch.randn(2, 4, 24)
+    edge = torch.randn(2, 4, 4, 18)
+    adj = torch.ones(2, 4, 4, dtype=torch.bool)
+    adj[:, range(4), range(4)] = False
+    active = torch.ones(2, 4, dtype=torch.bool)
+    p1 = learner.anchor(node, edge, adj, active, deterministic=True)
+    mnode, medge = mirror_observations(node, edge)
+    p2 = learner.anchor(mnode, medge, adj, active, deterministic=True)
+    assert (p1.logits - p2.logits).abs().max().item() < 1e-5
+    assert (p1.heading + p2.heading).abs().max().item() < 1e-5
+
+    parser = build_parser()
+    args = parser.parse_args(["--plan", "b", "--output", str(tmp_path / "out"), "--distill-act-only"])
+    assert args.distill_act_only is True
+    bad = parser.parse_args([
+        "--plan", "b", "--output", str(tmp_path / "bad"),
+        "--distill-act-only", "--hold-act-balanced-projection",
+    ])
+    with pytest.raises(ValueError, match="distill-act-only"):
+        train(bad)
+
+
 
 
 

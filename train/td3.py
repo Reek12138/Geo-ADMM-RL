@@ -695,7 +695,7 @@ class TD3:
                  projection_weight_final=None, projection_decay_updates=0,
                  actor_q_weight_final=None, actor_q_ramp_updates=0,
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
-                 actor_architecture=None, anchor_architecture=None):
+                 actor_architecture=None, anchor_architecture=None, anchor_equivariant=False):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -762,7 +762,8 @@ class TD3:
         self.last_coordination_loss = None
         self.teacher_rng = torch.Generator(device=device).manual_seed(torch.initial_seed()) if teacher_data else None
         if anchor_state is not None and anchor_weight:
-            self.anchor = Actor(width=width, **(anchor_architecture or {})).to(device).eval().requires_grad_(False)
+            self.anchor = Actor(width=width, equivariant_actor=anchor_equivariant,
+                                **(anchor_architecture or {})).to(device).eval().requires_grad_(False)
             self.anchor.load_state_dict(anchor_state)
         self.updates = 0
         self.critic_huber_beta = float(critic_huber_beta)

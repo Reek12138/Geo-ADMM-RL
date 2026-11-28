@@ -294,6 +294,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     per_aircraft_distill_feasible = getattr(args, "per_aircraft_distill_feasible", False)
     equivariant_distill_teacher = getattr(args, "equivariant_distill_teacher", False)
     zero_proposal_distill_teacher = getattr(args, "zero_proposal_distill_teacher", False)
+    distill_act_only = getattr(args, "distill_act_only", False)
     intervention_penalty = float(getattr(args, "intervention_penalty", 0.05))
     shadow_labels_sampled = torch.zeros((), dtype=torch.long, device=device) if distill_unprotected_projection else None
     gap_mpc_labels_recorded = torch.zeros((), dtype=torch.long, device=device) if distill_gap_mpc else None
@@ -500,6 +501,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
             learned_projection = graph[-1] & distill_ok & (teacher_correction > 1e-4)
+            if distill_act_only:
+                learned_projection = learned_projection & (teacher.abs().amax(dim=-1) > 0.01)
         elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
@@ -508,6 +511,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 lnav_heading_turn = lnav_heading_turn & (converging_neighbor_degree(graph) <= lnav_max_overlap)
             learned_projection = (graph[-1] & distill_in_conflict & distill_gap_feasible & ~lnav_heading_turn
                                   & (teacher_correction > 1e-4))
+            if distill_act_only:
+                learned_projection = learned_projection & (teacher.abs().amax(dim=-1) > 0.01)
             gap_mpc_labels_recorded += learned_projection.sum()
         category = info.get("category")
         if category is None:
@@ -739,6 +744,8 @@ def train(args, *, monitor=None):
             args.admm_k and period is not None and period > args.control_dt
             and args.admm_gap_policy == "mpc" and args.projection_weight > 0):
         raise ValueError("Gap-tick MPC distillation requires periodic ADMM, MPC gap policy, and positive projection weight")
+    if getattr(args, "distill_act_only", False) and getattr(args, "hold_act_balanced_projection", False):
+        raise ValueError("--distill-act-only cannot be combined with --hold-act-balanced-projection")
     if getattr(args, "window_terminal_events", False) and not (args.multi_step_return and args.return_window >= 2):
         raise ValueError("Window terminal event aggregation requires multi-step returns")
     intervention_penalty = getattr(args, "intervention_penalty", 0.05)
@@ -930,10 +937,12 @@ def train(args, *, monitor=None):
     if actor_architecture.get("vertical_context") and not profile.selected_altitude_observation:
         actor_architecture["use_selected_altitude"] = False
     anchor_architecture = dict(anchor.get("actor_architecture", {})) if anchor else {}
+    anchor_equivariant = bool(anchor.get("equivariant_actor", False)) if anchor else False
     learner = TD3(device=device, width=args.width, actor_state=source["actor"] if source else None,
                   equivariant_actor=args.equivariant_actor,
                   actor_architecture=actor_architecture,
                   anchor_architecture=anchor_architecture,
+                  anchor_equivariant=anchor_equivariant,
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1179,6 +1188,8 @@ def build_parser():
                         help="Compute observation-color-aligned permutation-equivariant teacher labels without altering executed safety projection")
     parser.add_argument("--zero-proposal-distill-teacher", action="store_true",
                         help="Compute the equivariant teacher from zero speed/altitude proposals and zero layer margin to eliminate proximal-echo micro-nudges")
+    parser.add_argument("--distill-act-only", action="store_true",
+                        help="Only record projection distillation labels where the teacher actively maneuvers (prevents HOLD poisoning of proactive long-range/speed actions)")
     parser.add_argument("--balanced-projection-loss", action="store_true",
                         help="Macro-average projection classification and regression losses equally across present action modes")
     parser.add_argument("--hold-act-balanced-projection", action="store_true",
