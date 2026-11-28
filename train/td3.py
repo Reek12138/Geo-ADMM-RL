@@ -205,7 +205,8 @@ class DeviceReplay:
     def __init__(self, capacity, device, seed, *, stratified=False, terminal_replay=False, collision_labels=False,
                  observed_collision_labels=False, route_counts=False, topology_replay=False, collision_returns=False,
                  protection_labels=False, successor_geometry=False, gap_labels=False,
-                 crossing_fraction=0.4, topology_fraction=0.25, actor_collision_fraction=0.0):
+                 crossing_fraction=0.4, topology_fraction=0.25, actor_collision_fraction=0.0,
+                 balance_protection_events=False):
         if capacity <= 0:
             raise ValueError("Replay capacity must be positive")
         if terminal_replay and not stratified:
@@ -216,6 +217,8 @@ class DeviceReplay:
             raise ValueError("Actor collision replay fraction must be in [0, 0.5]")
         if actor_collision_fraction > 0.0 and not terminal_replay:
             raise ValueError("Actor collision replay requires terminal replay")
+        if balance_protection_events and (not terminal_replay or not protection_labels):
+            raise ValueError("Protection-balanced terminal replay requires terminal replay and protection labels")
         if not 0.1 <= crossing_fraction <= 0.8:
             raise ValueError("Crossing replay fraction must be in [0.1, 0.8]")
         if not 0.0 < topology_fraction <= 0.75:
@@ -241,6 +244,7 @@ class DeviceReplay:
         self.crossing_fraction = float(crossing_fraction)
         self.topology_fraction = float(topology_fraction)
         self.actor_collision_fraction = float(actor_collision_fraction)
+        self.balance_protection_events = bool(balance_protection_events)
         if topology_replay:
             self.topology_rng = torch.Generator(device=device).manual_seed(seed + 2)
         if terminal_replay:
@@ -327,6 +331,34 @@ class DeviceReplay:
     def sample(self, count):
         return self._take(self._indices(count))
 
+    def _unprotected_labels(self):
+        offset = (
+            2
+            + int(self.route_counts)
+            + int(self.collision_returns)
+            + int(self.observed_collision_labels)
+            + int(self.collision_labels)
+            + int(self.gap_labels)
+            + 1
+        )
+        return self.storage[-offset][:self.size]
+
+    def _draw_matching(self, matches, quota, fallback, rng):
+        available = matches.any()
+        weights = torch.where(available, matches, True).to(torch.float32)
+        selected = torch.multinomial(weights, quota, replacement=True, generator=rng)
+        return torch.where(available, selected, fallback)
+
+    def _draw_balanced_collisions(self, matches, unprotected, quota, fallback, rng):
+        if quota < 2:
+            return self._draw_matching(matches, quota, fallback, rng)
+        prot_q = quota // 2
+        unprot_q = quota - prot_q
+        any_sel = self._draw_matching(matches, quota, fallback, rng)
+        prot_sel = self._draw_matching(matches & ~unprotected, prot_q, any_sel[:prot_q], rng)
+        unprot_sel = self._draw_matching(matches & unprotected, unprot_q, any_sel[prot_q:], rng)
+        return torch.cat((prot_sel, unprot_sel))
+
     def sample_for_learning(self, count, *, update_actor):
         if not self.terminal_replay:
             return self.sample(count), None
@@ -335,6 +367,7 @@ class DeviceReplay:
         critic = regular.clone()
         actor = regular.clone() if (update_actor and self.actor_collision_fraction > 0.0) else regular
         categories, events = (value[:self.size] for value in self.storage[-2:])
+        unprotected = self._unprotected_labels() if (self.balance_protection_events and self.protection_labels) else None
         start = 0
         for family, budget in enumerate(self._family_budgets(count)):
             # Reserve one eighth of each family for each available terminal event.
@@ -343,19 +376,23 @@ class DeviceReplay:
                 belongs = categories == family
                 for event in (1, 2):
                     matches = belongs & (events == event)
-                    available = matches.any()
-                    weights = torch.where(available, matches, True).to(torch.float32)
-                    selected = torch.multinomial(weights, quota, replacement=True, generator=self.event_rng)
                     slots = slice(start + (event - 1) * quota, start + event * quota)
-                    critic[slots] = torch.where(available, selected, regular[slots])
+                    if event == 2 and unprotected is not None:
+                        critic[slots] = self._draw_balanced_collisions(
+                            matches, unprotected, quota, regular[slots], self.event_rng,
+                        )
+                    else:
+                        critic[slots] = self._draw_matching(matches, quota, regular[slots], self.event_rng)
             if update_actor and self.actor_collision_fraction > 0.0 and budget >= 2:
                 actor_quota = min(budget, max(1, int(round(budget * self.actor_collision_fraction))))
                 matches = (categories == family) & (events == 2)
-                available = matches.any()
-                weights = torch.where(available, matches, True).to(torch.float32)
-                selected = torch.multinomial(weights, actor_quota, replacement=True, generator=self.actor_event_rng)
                 slots = slice(start, start + actor_quota)
-                actor[slots] = torch.where(available, selected, regular[slots])
+                if unprotected is not None:
+                    actor[slots] = self._draw_balanced_collisions(
+                        matches, unprotected, actor_quota, regular[slots], self.actor_event_rng,
+                    )
+                else:
+                    actor[slots] = self._draw_matching(matches, actor_quota, regular[slots], self.actor_event_rng)
             start += budget
         return self._take(critic), self._take(actor) if update_actor else None
 
@@ -444,14 +481,29 @@ def _active_mean(value, active):
     return value.masked_fill(~active, 0.0).sum() / active.sum().clamp_min(1)
 
 
+def _weighted_mean(value, active, weight=None):
+    if weight is None:
+        return _active_mean(value, active)
+    return (value * weight).masked_fill(~active, 0.0).sum() / active.sum().clamp_min(1)
+
+
+def converging_neighbor_degree(graph, *, clearance_threshold=0.05):
+    """Count active adjacent neighbors with mirror-even horizontal CPA clearance <= threshold."""
+    _, edges, adjacency, active = graph
+    if edges is None:
+        return torch.zeros_like(active, dtype=torch.long)
+    overlap_pairs = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2) & (edges[..., 8] <= clearance_threshold)
+    return overlap_pairs.sum(dim=-1)
+
+
 def _collision_target(collision, bootstrap, first_probability, second_probability, discount):
     future_risk = discount * bootstrap * torch.maximum(first_probability, second_probability)
     return torch.where(collision, 1.0, future_risk)
 
 
 def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_track=0.0, lnav_heading_penalty=0.0,
-                     lnav_heading_max_overlap_degree=0):
-    node, edges, adjacency, active = graph
+                     lnav_heading_max_overlap_degree=0, conflict_maneuver=None):
+    node, _, adjacency, active = graph
     heading_error = torch.atan2(node[..., 5], node[..., 6])
     want_heading = (node[..., 8] < 0.5) & (heading_error.abs() > radians(0.25))
     clear = active & ~adjacency.any(dim=-1)
@@ -472,20 +524,21 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
             permitted = _directional_heading(state, state.ground_speed, proposed, torch.zeros_like(proposed),
                                              adjacency, active)
         safe_turn = linked_turn & (permitted.abs() > 0.05)
+        if conflict_maneuver is not None:
+            safe_turn = safe_turn & ~conflict_maneuver
         loss = loss + safe_weight * _active_mean(route + tracking, safe_turn)
     if lnav_heading_penalty > 0.0:
         on_route_conflict = active & ~clear & (node[..., 8] > 0.5)
         if lnav_heading_max_overlap_degree > 0:
             # edge[..., 8] is mirror-even normalized horizontal CPA clearance; <= 0.05 covers converging pairs (~6.3 km).
-            overlap_pairs = adjacency & active.unsqueeze(-1) & active.unsqueeze(-2) & (edges[..., 8] <= 0.05)
-            overlap_degree = overlap_pairs.sum(dim=-1)
+            overlap_degree = converging_neighbor_degree(graph)
             on_route_conflict = on_route_conflict & (overlap_degree <= lnav_heading_max_overlap_degree)
         hdg_prob = policy.logits.softmax(dim=-1)[..., 3]
         loss = loss + lnav_heading_penalty * _active_mean(hdg_prob, on_route_conflict)
     return loss
 
 
-def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_balanced=False):
+def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_balanced=False, sample_weight=None):
     magnitude = teacher.abs() * teacher.new_tensor([1.0, 3.0, 1.0])
     axis = magnitude.argmax(dim=-1, keepdim=True)
     choice = torch.where(magnitude.amax(dim=-1) > 0.01, axis.squeeze(-1) + 1, 0)
@@ -502,28 +555,35 @@ def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_
             dir_margin = alt_logits[..., 2] - alt_logits[..., 0]
             sign_target = (target > 0).to(dir_margin.dtype)
             sign_bce = F.binary_cross_entropy_with_logits(dir_margin, sign_target, reduction="none")
-            alt_sign_loss = 0.5 * _active_mean(sign_bce, alt_sign_mask)
+            alt_sign_loss = 0.5 * _weighted_mean(sign_bce, alt_sign_mask, sample_weight)
     if hold_act_balanced:
         hold_mask = teacher_mask & (choice == 0)
         act_mask = teacher_mask & (choice > 0)
         if hold_mask.any() and act_mask.any():
-            route_loss = 0.5 * (_active_mean(route, hold_mask) + _active_mean(route, act_mask))
+            route_loss = 0.5 * (
+                _weighted_mean(route, hold_mask, sample_weight)
+                + _weighted_mean(route, act_mask, sample_weight)
+            )
         else:
-            route_loss = _active_mean(route, teacher_mask)
-        return route_loss + _active_mean(deviation, act_mask) + alt_sign_loss
+            route_loss = _weighted_mean(route, teacher_mask, sample_weight)
+        return route_loss + _weighted_mean(deviation, act_mask, sample_weight) + alt_sign_loss
     if not balanced:
-        return _active_mean(route, teacher_mask) + _active_mean(deviation, teacher_mask & (choice > 0)) + alt_sign_loss
+        return (
+            _weighted_mean(route, teacher_mask, sample_weight)
+            + _weighted_mean(deviation, teacher_mask & (choice > 0), sample_weight)
+            + alt_sign_loss
+        )
     mask_f = teacher_mask.to(route.dtype)
-    cls_oh = F.one_hot(choice, num_classes=4).to(route.dtype) * mask_f.unsqueeze(-1)
-    reduce_dims = tuple(range(cls_oh.ndim - 1))
-    cls_counts = cls_oh.sum(dim=reduce_dims)
+    weight_f = mask_f if sample_weight is None else mask_f * sample_weight.to(route.dtype)
+    cls_oh = F.one_hot(choice, num_classes=4).to(route.dtype)
+    cls_counts = (cls_oh * mask_f.unsqueeze(-1)).sum(dim=tuple(range(cls_oh.ndim - 1)))
     cls_present = (cls_counts > 0).to(route.dtype)
-    route_per_cls = (route.unsqueeze(-1) * cls_oh).sum(dim=reduce_dims) / cls_counts.clamp_min(1.0)
+    route_per_cls = (route.unsqueeze(-1) * cls_oh * weight_f.unsqueeze(-1)).sum(dim=tuple(range(cls_oh.ndim - 1))) / cls_counts.clamp_min(1.0)
     route_loss = (route_per_cls * cls_present).sum() / cls_present.sum().clamp_min(1.0)
     dev_oh = cls_oh[..., 1:]
     dev_counts = cls_counts[1:]
     dev_present = cls_present[1:]
-    dev_per_cls = (deviation.unsqueeze(-1) * dev_oh).sum(dim=reduce_dims) / dev_counts.clamp_min(1.0)
+    dev_per_cls = (deviation.unsqueeze(-1) * dev_oh * weight_f.unsqueeze(-1)).sum(dim=tuple(range(cls_oh.ndim - 1))) / dev_counts.clamp_min(1.0)
     dev_loss = (dev_per_cls * dev_present).sum() / dev_present.sum().clamp_min(1.0)
     return route_loss + dev_loss + alt_sign_loss
 
@@ -621,6 +681,7 @@ class TD3:
                  condition_raw_critic=False, critic_huber_beta=1.0, actor_q_weight=1.0,
                  safe_navigation_min_cross_track=0.0, lnav_heading_penalty=0.0,
                  lnav_heading_max_overlap_degree=0,
+                 saturated_projection_scale=1.0, saturated_mode_floor_weight=0.0,
                  balanced_projection_loss=False, hold_act_balanced_projection=False,
                  projection_weight_final=None, projection_decay_updates=0,
                  actor_q_weight_final=None, actor_q_ramp_updates=0,
@@ -704,6 +765,8 @@ class TD3:
         self.safe_navigation_min_cross_track = float(safe_navigation_min_cross_track)
         self.lnav_heading_penalty = float(lnav_heading_penalty)
         self.lnav_heading_max_overlap_degree = int(lnav_heading_max_overlap_degree)
+        self.saturated_projection_scale = float(saturated_projection_scale)
+        self.saturated_mode_floor_weight = float(saturated_mode_floor_weight)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -877,27 +940,48 @@ class TD3:
                 if self.raw_risk_weight:
                     if self.expected_mode_risk_loss:
                         controls = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
-                        risk = expected_mode_risk(batch.physical, active, policy.logits.softmax(dim=-1), controls)
+                        risk = expected_mode_risk(batch.physical, active, policy.logits.softmax(dim=-1), controls,
+                                                  dense=self.actor_dense_risk, overlap=self.actor_overlap_risk,
+                                                  vertical_margin=self.actor_risk_vertical_margin)
                     else:
                         risk = lookahead_risk(batch.physical, active, action[..., 4:],
                                               dense=self.actor_dense_risk, overlap=self.actor_overlap_risk,
                                               vertical_margin=self.actor_risk_vertical_margin)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
+                saturated = None
+                if self.lnav_heading_max_overlap_degree > 0 and (
+                    self.saturated_projection_scale < 1.0 or self.saturated_mode_floor_weight > 0.0
+                ):
+                    saturated = active & (converging_neighbor_degree(batch.graph) > self.lnav_heading_max_overlap_degree)
                 if self.navigation_weight:
+                    conflict_maneuver = batch.teacher_mask & (batch.teacher[..., :2].abs().amax(dim=-1) > 0.01)
                     navigation = _navigation_loss(
                         policy, batch.graph, batch.physical, self.safe_navigation_weight,
                         safe_min_cross_track=self.safe_navigation_min_cross_track,
                         lnav_heading_penalty=self.lnav_heading_penalty,
                         lnav_heading_max_overlap_degree=self.lnav_heading_max_overlap_degree,
+                        conflict_maneuver=conflict_maneuver,
                     )
                     actor_loss = actor_loss + self.navigation_weight * navigation
                 proj_w = self.current_projection_weight
                 if proj_w > 0.0:
+                    proj_sample_weight = None
+                    if saturated is not None and self.saturated_projection_scale < 1.0:
+                        teacher_is_hdg = batch.teacher[..., 2].abs() > 0.05
+                        proj_sample_weight = torch.where(
+                            saturated & ~teacher_is_hdg,
+                            torch.full_like(batch.teacher[..., 0], self.saturated_projection_scale),
+                            torch.ones_like(batch.teacher[..., 0]),
+                        )
                     actor_loss = actor_loss + proj_w * _projection_loss(
                         policy, batch.teacher, batch.teacher_mask,
                         balanced=self.balanced_projection_loss,
                         hold_act_balanced=self.hold_act_balanced_projection,
+                        sample_weight=proj_sample_weight,
                     )
+                if saturated is not None and self.saturated_mode_floor_weight > 0.0 and saturated.any():
+                    floor_loss = -F.log_softmax(policy.logits, dim=-1).mean(dim=-1)
+                    actor_loss = actor_loss + self.saturated_mode_floor_weight * _active_mean(floor_loss, saturated)
                 if self.coordination_weight:
                     tuning = policy.consensus_inputs
                     geometry = coordination_loss(action[..., 4:], batch.physical, batch.graph[2], active, tuning,

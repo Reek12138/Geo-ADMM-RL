@@ -2896,6 +2896,235 @@ def test_rl_upgrade_cli_validation_and_plan_b_smoke(tmp_path):
         assert err == 0.0, f"Mirror error on {member.name}: {err}"
 
 
+def test_expected_mode_risk_dense_overlap_margin_matches_lookahead_and_wakes_heading():
+    # Two co-altitude converging aircraft + one inactive slot; verify dense+overlap+vertical_margin parity,
+    # mirror invariance, finite gradients everywhere, and negative gradient pushing toward heading bypass.
+    position = torch.tensor([[[-7000.0, 0.0, 152.4], [7000.0, 1500.0, 152.4], [0.0, 9000.0, 0.0]]])
+    direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]]])
+    speed = torch.full((1, 3), 180.0)
+    zero = torch.zeros_like(speed)
+    active = torch.tensor([[True, True, False]])
+    state = PhysicalState(position, direction, speed, zero, speed, speed, position[..., 2])
+    control = torch.tensor([[[0.2, 0.8, 0.9], [-0.3, -0.5, -0.7], [0.0, 0.0, 0.0]]], requires_grad=True)
+    hard = torch.nn.functional.one_hot(torch.tensor([[2, 3, 0]]), 4).float()
+    direct = lookahead_risk(state.tensors(), active, hard[..., 1:] * control,
+                            dense=True, overlap=True, vertical_margin=3.0)
+    averaged = expected_mode_risk(state.tensors(), active, hard, control,
+                                  dense=True, overlap=True, vertical_margin=3.0)
+    torch.testing.assert_close(averaged, direct, atol=1e-5, rtol=1e-5)
+
+    # Mirror invariance under east-west reflection (x -> -x, dir.x -> -dir.x, heading -> -heading).
+    m_pos = position.clone()
+    m_pos[..., 0] *= -1
+    m_dir = direction.clone()
+    m_dir[..., 0] *= -1
+    m_ctrl = control.detach().clone()
+    m_ctrl[..., 2] *= -1
+    m_state = PhysicalState(m_pos, m_dir, speed, zero, speed, speed, m_pos[..., 2])
+    probs = torch.tensor([[[0.7, 0.1, 0.1, 0.1], [0.7, 0.1, 0.1, 0.1], [1.0, 0.0, 0.0, 0.0]]])
+    orig_risk = expected_mode_risk(state.tensors(), active, probs, control.detach(),
+                                   dense=True, overlap=True, vertical_margin=3.0)
+    mir_risk = expected_mode_risk(m_state.tensors(), active, probs, m_ctrl,
+                                  dense=True, overlap=True, vertical_margin=3.0)
+    torch.testing.assert_close(orig_risk, mir_risk, atol=1e-5, rtol=1e-5)
+
+    # When ALT is clamped at ceiling (0 vertical clearance) and HDG turns away (positive heading widens y-offset),
+    # expected_mode_risk must give a finite negative gradient to HDG logit even when HOLD dominates.
+    ceil_pos = torch.tensor([[[-8000.0, -500.0, 304.8], [8000.0, 500.0, 304.8], [0.0, 0.0, 304.8]]])
+    ceil_state = PhysicalState(ceil_pos, direction, speed, zero, speed, speed, ceil_pos[..., 2])
+    ctrl2 = torch.tensor([[[0.0, 1.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]], requires_grad=True)
+    logits = torch.tensor([[[3.0, 0.0, 0.0, 0.0], [3.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]], requires_grad=True)
+    risk = expected_mode_risk(ceil_state.tensors(), active, logits.softmax(-1), ctrl2,
+                              dense=True, overlap=True, vertical_margin=3.0)
+    g_logits, g_ctrl = torch.autograd.grad(risk.sum(), (logits, ctrl2))
+    assert torch.isfinite(g_logits).all() and torch.isfinite(g_ctrl).all()
+    assert g_logits[0, 0, 3].item() < 0.0
+    assert risk[0, 2].item() == 0.0 and g_logits[0, 2].count_nonzero().item() == 0
+
+
+def test_navigation_safe_turn_yields_to_conflict_maneuver():
+    point = torch.tensor([[[-10000.0, 0.0, 182.88], [10000.0, 2500.0, 182.88]]])
+    direction = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    speed = torch.full((1, 2), 180.0)
+    zero = torch.zeros_like(speed)
+    active = torch.ones_like(speed, dtype=torch.bool)
+    state = PhysicalState(point, direction, speed, zero, speed, speed, point[..., 2])
+    adjacency = torch.tensor([[[False, True], [True, False]]])
+    node = torch.zeros(1, 2, 24)
+    node[..., 6] = 1.0
+    node[0, 0, 5] = 0.176
+    node[0, 0, 8] = 0.0
+    node[0, 0, 9] = 0.60
+    node[0, 1, 8] = 1.0
+    graph = (node, None, adjacency, active)
+
+    for has_conflict_maneuver, expect_grad in ((False, True), (True, False)):
+        logits = torch.zeros(1, 2, 4, requires_grad=True)
+        heading = torch.zeros(1, 2, requires_grad=True)
+        policy = SimpleNamespace(logits=logits, heading=heading)
+        cm = torch.tensor([[has_conflict_maneuver, False]])
+        loss = _navigation_loss(policy, graph, state.tensors(), 0.25,
+                                safe_min_cross_track=0.45, lnav_heading_penalty=0.5,
+                                conflict_maneuver=cm)
+        loss.backward()
+        assert (heading.grad[0, 0].abs().item() > 0) == expect_grad
+
+
+def test_saturated_projection_scale_and_mode_floor_wake_dead_modes():
+    from train.td3 import _projection_loss, converging_neighbor_degree
+
+    # World 0: 5 converging aircraft (overlap_degree=4 > 3, vertically saturated);
+    # World 1: 2 converging aircraft (overlap_degree=1 <= 3, normal).
+    node = torch.zeros(2, 5, 24)
+    edges = torch.ones(2, 5, 5, 18)
+    edges[0, :, :, 8] = -0.2  # all pairs converging in world 0 -> degree 4
+    edges[1, 0, 1, 8] = -0.2
+    edges[1, 1, 0, 8] = -0.2
+    adj = ~torch.eye(5, dtype=torch.bool).unsqueeze(0).expand(2, -1, -1)
+    active = torch.tensor([[True, True, True, True, True], [True, True, False, False, False]])
+    deg = converging_neighbor_degree((node, edges, adj, active))
+    assert deg[0].tolist() == [4, 4, 4, 4, 4]
+    assert deg[1, :2].tolist() == [1, 1]
+
+    # Sample-weighted _projection_loss attenuates saturated non-HDG while preserving saturated HDG at 1.0.
+    teacher = torch.zeros(2, 5, 3)
+    teacher[0, 0, 1] = 1.0   # saturated ALT (attenuated)
+    teacher[0, 1, 2] = 1.0   # saturated HDG (kept at 1.0)
+    teacher[1, 0, 1] = 1.0   # normal ALT (kept at 1.0)
+    mask = torch.zeros(2, 5, dtype=torch.bool)
+    mask[0, 0] = mask[0, 1] = mask[1, 0] = True
+    saturated = active & (deg > 3)
+    weight = torch.where(saturated & ~(teacher[..., 2].abs() > 0.05),
+                         torch.full_like(teacher[..., 0], 0.2), torch.ones_like(teacher[..., 0]))
+    logits_w = torch.zeros(2, 5, 4, requires_grad=True)
+    logits_u = torch.zeros(2, 5, 4, requires_grad=True)
+    pol_w = SimpleNamespace(logits=logits_w, speed=torch.zeros(2, 5, 1), altitude=torch.zeros(2, 5), heading=torch.zeros(2, 5))
+    pol_u = SimpleNamespace(logits=logits_u, speed=torch.zeros(2, 5, 1), altitude=torch.zeros(2, 5), heading=torch.zeros(2, 5))
+    _projection_loss(pol_w, teacher, mask, hold_act_balanced=True, sample_weight=weight).backward()
+    _projection_loss(pol_u, teacher, mask, hold_act_balanced=True).backward()
+    # Saturated ALT grad is scaled down 5x; saturated HDG and normal ALT keep full 1x grad.
+    torch.testing.assert_close(logits_w.grad[0, 0], 0.2 * logits_u.grad[0, 0], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(logits_w.grad[0, 1], logits_u.grad[0, 1], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(logits_w.grad[1, 0], logits_u.grad[1, 0], atol=1e-6, rtol=1e-6)
+
+    # Dead HDG/SPD logits (-10.0) still receive strong non-vanishing negative gradient under uniform-prior floor.
+    dead_logits = torch.tensor([[[4.0, -10.0, 2.0, -10.0]] * 5, [[4.0, -10.0, 2.0, -10.0]] * 5], requires_grad=True)
+    floor = (-torch.nn.functional.log_softmax(dead_logits, dim=-1).mean(dim=-1)).masked_fill(~saturated, 0.0).sum() / saturated.sum()
+    floor.backward()
+    assert dead_logits.grad[0, 0, 3].item() < -0.04  # non-vanishing wakeup gradient for dead HDG!
+    assert dead_logits.grad[0, 0, 1].item() < -0.04  # non-vanishing wakeup gradient for dead SPD!
+    assert dead_logits.grad[1].abs().max().item() == 0.0  # untouched on non-saturated aircraft!
+
+
+def test_protection_balanced_terminal_replay_and_v35_smoke(tmp_path):
+    from dataclasses import fields
+    import importlib.util
+    from eval.bluesky_pair import _load
+    from models.graphformer import TwinCritic, mirror_observations
+    from train.bluesky_td3 import build_parser, train
+
+    # 1. Protection-balanced terminal replay gives protected collisions 50% even under 19:1 unprotected skew.
+    n = 60
+    category = torch.cat((torch.zeros(20, dtype=torch.long), torch.ones(20, dtype=torch.long),
+                          torch.full((20,), 2, dtype=torch.long)))
+    events = torch.full((n,), 2, dtype=torch.long)
+    events[[0, 20, 40]] = 1  # arrivals
+    unprotected = torch.ones(n, dtype=torch.bool)
+    unprotected[[1, 21, 41]] = False  # only 1 protected collision per family vs 18 unprotected!
+    routes = torch.full((n,), 6, dtype=torch.long)
+    ids = torch.arange(n)
+    graph = (ids,) * 4
+    rollout = Rollout(graph, ids, ids, graph, ids, ids, ids, (ids,), category, events,
+                      route_count=routes, unprotected=unprotected)
+
+    rep_unbal = DeviceReplay(n, "cpu", 13, stratified=True, terminal_replay=True,
+                             protection_labels=True, route_counts=True, actor_collision_fraction=0.25)
+    rep_bal = DeviceReplay(n, "cpu", 13, stratified=True, terminal_replay=True,
+                           protection_labels=True, route_counts=True, actor_collision_fraction=0.25,
+                           balance_protection_events=True)
+    rep_unbal.append(rollout)
+    rep_bal.append(rollout)
+    prot_c_unbal = prot_c_bal = prot_a_bal = tot_c = tot_a = 0
+    for _ in range(10):
+        cu, _ = rep_unbal.sample_for_learning(64, update_actor=True)
+        cb, ab = rep_bal.sample_for_learning(64, update_actor=True)
+        # Critic collision slots are indices [3:6], [28:30], [47:49] (quotas 3, 2, 2 -> 7 total, prot_q = 1, 1, 1 -> 3).
+        c_slots = torch.tensor([3, 4, 5, 28, 29, 47, 48])
+        prot_c_unbal += int((~cu.unprotected[c_slots]).sum())
+        prot_c_bal += int((~cb.unprotected[c_slots]).sum())
+        tot_c += len(c_slots)
+        # Actor collision slots: budgets 26, 19, 19 -> actor_quotas 6, 5, 5 -> prot_q = 3, 2, 2 -> 7 of 16.
+        a_slots = torch.cat((torch.arange(0, 6), torch.arange(26, 31), torch.arange(45, 50)))
+        prot_a_bal += int((~ab.unprotected[a_slots]).sum())
+        tot_a += len(a_slots)
+    assert prot_c_unbal < 15  # ~5% under 18:1 skew
+    assert prot_c_bal == 30   # exact 3/7 * 10 = 30 protected collisions
+    assert prot_a_bal == 70   # exact 7/16 * 10 = 70 protected collisions
+
+    # 2. Validation checks for v3.5 flags (and verify expected_mode_risk works WITH dense+overlap!).
+    for argv in (
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "bad1"),
+         "--saturated-projection-scale", "0.2"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "bad2"),
+         "--saturated-mode-floor-weight", "0.02"],
+        ["--plan", "b", "--device", "cpu", "--output", str(tmp_path / "bad3"),
+         "--stratified-replay", "--family", "full_mixture", "--terminal-replay",
+         "--balance-protection-terminal-replay"],
+    ):
+        with pytest.raises(ValueError):
+            train(build_parser().parse_args(argv))
+
+    # 3. Real Plan B CPU smoke combining ALL v3.5 bug fixes.
+    if importlib.util.find_spec("bluesky.rl_gpu") is None:
+        pytest.skip("bluesky.rl_gpu not available in PYTHONPATH")
+    out_dir = tmp_path / "v35_bugfix_smoke"
+    args = build_parser().parse_args([
+        "--plan", "b", "--device", "cpu", "--output", str(out_dir),
+        "--equivariant-actor", "--v3-architecture",
+        "--family", "full_mixture", "--timed-departures", "--envs", "8", "--aircraft", "8",
+        "--width", "32", "--sim-dt", "0.5", "--control-dt", "6.0", "--max-steps", "40",
+        "--decisions", "12", "--warmup", "4", "--updates", "2", "--batch", "8", "--inference-batch", "8",
+        "--replay", "256", "--seed", "778",
+        "--detection-km", "35", "--selected-altitude-observation", "--cross-track-observation",
+        "--admm-k", "2", "--admm-fallback", "0", "--dense-extra-rounds", "1", "--directional-heading",
+        "--batched-layer-search", "--early-layer-search", "--exact-layer-forecast", "--batched-layer-margin", "6",
+        "--admm-communication-period", "12", "--admm-gap-policy", "mpc",
+        "--executed-action-critic", "--projected-target-action", "--projected-actor-ste", "--mirror-replay",
+        "--stratified-replay", "--terminal-replay", "--balance-protection-terminal-replay",
+        "--window-terminal-events", "--topology-replay",
+        "--crossing-replay-fraction", "0.45", "--topology-replay-fraction", "0.35",
+        "--actor-collision-replay-fraction", "0.08",
+        "--return-window", "4", "--multi-step-return", "--unprotected-rollout-fraction", "0.25",
+        "--distill-unprotected-projection", "--distill-gap-mpc", "--per-aircraft-distill-feasible",
+        "--equivariant-distill-teacher", "--zero-proposal-distill-teacher", "--hold-act-balanced-projection",
+        "--critic-huber-beta", "45.0", "--actor-q-weight", "0.10", "--shaped-reward",
+        "--expected-mode-risk", "--actor-dense-risk", "--actor-overlap-risk", "--actor-risk-vertical-margin", "3.0",
+        "--raw-risk-weight", "0.85", "--navigation-weight", "1.5", "--safe-navigation-weight", "0.20",
+        "--safe-navigation-min-cross-track", "0.50",
+        "--lnav-heading-penalty", "0.7", "--lnav-heading-max-overlap-degree", "3",
+        "--saturated-projection-scale", "0.20", "--saturated-mode-floor-weight", "0.025",
+        "--projection-weight", "1.0", "--coordination-weight", "0.02", "--coordination-dual-reg", "0.08",
+        "--critic-warmup-updates", "2", "--log-every", "6",
+    ])
+    train(args)
+    ckpt_path = out_dir / "checkpoint.pt"
+    saved = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    TwinCritic(width=32, action_features=7).load_state_dict(saved["critic"])
+    actor = _load(ckpt_path, torch.device("cpu"))
+    nodes = torch.randn(2, 6, 24)
+    edges = torch.randn(2, 6, 6, 18)
+    adj = ~torch.eye(6, dtype=torch.bool).unsqueeze(0).expand(2, -1, -1)
+    active = torch.ones(2, 6, dtype=torch.bool)
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    one = actor(nodes, edges, adj, active, deterministic=True)
+    two = actor(m_nodes, m_edges, adj, active, deterministic=True)
+    for member in fields(one):
+        a, b = getattr(one, member.name), getattr(two, member.name)
+        err = (a + b if member.name in {"heading", "dual", "altitude_dual"} else a - b).abs().max().item()
+        assert err == 0.0, f"Mirror error on {member.name}: {err}"
+
+
+
 
 
 

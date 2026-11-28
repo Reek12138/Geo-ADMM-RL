@@ -430,7 +430,7 @@ def lookahead_risk(physical, active, action=None, *, dense=False, overlap=False,
     return 0.55 * risk[0] + 0.45 * risk[1]
 
 
-def expected_mode_risk(physical, active, probabilities, controls):
+def expected_mode_risk(physical, active, probabilities, controls, *, dense=False, overlap=False, vertical_margin=0.0):
     """Evaluate each aircraft pair under the actor's four action modes."""
     state = PhysicalState(*physical)
     axes = torch.eye(controls.shape[-1], device=controls.device, dtype=controls.dtype)
@@ -438,7 +438,7 @@ def expected_mode_risk(physical, active, probabilities, controls):
     # Add a mode axis before vector coordinates and after each scalar.
     expanded = PhysicalState(state.position.unsqueeze(-2), state.direction.unsqueeze(-2),
                              *(field.unsqueeze(-1) for field in state.tensors()[2:]))
-    forecast = _forecast_command(expanded, commands, dense=False)
+    forecast = _forecast_command(expanded, commands, dense=dense)
     velocity = forecast.direction * forecast.ground_speed.unsqueeze(-1)
     horizontal = state.position[..., :2]
     relative = (horizontal.unsqueeze(-2) - horizontal.unsqueeze(-3))[..., None, None, :]
@@ -448,11 +448,38 @@ def expected_mode_risk(physical, active, probabilities, controls):
     own = tuple(field[:, :, None, :, None] for field in fields)
     other = tuple(field[:, None, :, None, :] for field in fields)
     pairs = _active_pairs(active)
+    if overlap:
+        rate_i = torch.where(own[2] != 0, own[2], 1.0)
+        rate_j = torch.where(other[2] != 0, other[2], 1.0)
+        level_capture_i = (own[1] - own[0]) / rate_i
+        level_capture_j = (other[1] - other[0]) / rate_j
     risks = []
     for horizon in (60.0, 120.0):
         distance, time, _ = closest_approach(relative, change, horizon)
         gap = (_altitude_at(*own, time) - _altitude_at(*other, time)).abs()
-        horizontal_band, vertical_band = _margin_bands(distance, gap)
-        risk = (horizontal_band.sigmoid() * vertical_band.sigmoid() * weights).sum(dim=(-1, -2))
-        risks.append(risk.masked_fill(~pairs, 0.0).amax(dim=-1))
+        if overlap:
+            with torch.no_grad():
+                entry, exit, intersects = _ball_interval(relative, change, SCALE.horizontal_radius, horizon)
+                lo = torch.where(intersects, entry, 0.0)
+                hi = torch.where(intersects, exit, 0.0)
+            capture_i = level_capture_i.clamp(lo, hi)
+            capture_j = level_capture_j.clamp(lo, hi)
+            times = torch.stack((lo, hi, capture_i, capture_j))
+            gaps = (
+                _altitude_at(*(f.unsqueeze(0) for f in own), times)
+                - _altitude_at(*(f.unsqueeze(0) for f in other), times)
+            )
+            minimum = torch.maximum(gaps.amin(dim=0), -gaps.amax(dim=0)).clamp_min(0.0)
+            gap = torch.where(intersects, torch.minimum(gap, minimum), gap)
+        horizontal_band, vertical_band = _margin_bands(distance, gap, vertical_margin=vertical_margin)
+        vertical_cost = vertical_band.sigmoid()
+        pair_risk = (horizontal_band.sigmoid() * vertical_cost * weights).sum(dim=(-1, -2))
+        maximum = pair_risk.masked_fill(~pairs, 0.0).amax(dim=-1)
+        if dense:
+            penetration = softplus(horizontal_band) / (SCALE.horizontal_radius / 600.0)
+            pair_penetration = (penetration * vertical_cost * weights).sum(dim=(-1, -2))
+            largest = pair_penetration.masked_fill(~pairs, 0.0).topk(
+                min(3, active.shape[-1]), dim=-1).values
+            maximum = maximum + 0.35 * largest.sum(dim=-1)
+        risks.append(maximum)
     return 0.55 * risks[0] + 0.45 * risks[1]

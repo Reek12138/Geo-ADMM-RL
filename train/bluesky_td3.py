@@ -22,8 +22,8 @@ from envs.bluesky_safety import lookahead_risk, protected_command
 from envs.bluesky_traffic import FAMILIES, MIXTURE_NAMES
 from eval.admm_gap_mpc import corridor_recovery_heading, plan_gap_maneuver
 from train.td3 import (
-    REPLAY_EVENTS, CollisionHorizon, CrossingExploration, DeviceReplay, MultiStepReturns, Rollout, TD3, encode_executed_action,
-    load_teacher_data, mirror_replay_batch,
+    REPLAY_EVENTS, CollisionHorizon, CrossingExploration, DeviceReplay, MultiStepReturns, Rollout, TD3,
+    converging_neighbor_degree, encode_executed_action, load_teacher_data, mirror_replay_batch,
 )
 
 
@@ -216,7 +216,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                           gap_labels=gap_labels,
                           crossing_fraction=getattr(args, "crossing_replay_fraction", 0.4),
                           topology_fraction=getattr(args, "topology_replay_fraction", 0.25),
-                          actor_collision_fraction=getattr(args, "actor_collision_replay_fraction", 0.0))
+                          actor_collision_fraction=getattr(args, "actor_collision_replay_fraction", 0.0),
+                          balance_protection_events=getattr(args, "balance_protection_terminal_replay", False))
     project = partial(protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
                       by_component=args.component_projection, vertical_heading=args.vertical_heading,
                       directional_heading=args.directional_heading, extra_rounds=args.dense_extra_rounds,
@@ -355,6 +356,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                         actor_events.add_(torch.nn.functional.one_hot(actor_sample.events,
                                                                       num_classes=len(REPLAY_EVENTS)).sum(dim=0))
 
+    lnav_max_overlap = int(getattr(args, "lnav_heading_max_overlap_degree", 0))
     use_corridor_recovery = (bool(getattr(args, "mpc_corridor_recovery", False))
                              and args.cross_track_observation and args.admm_k and gap_policy == "mpc" and interval > 1)
     previous_cross_track = None
@@ -490,6 +492,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
             lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05)
+            if lnav_max_overlap > 0:
+                lnav_heading_turn = lnav_heading_turn & (converging_neighbor_degree(graph) <= lnav_max_overlap)
             learned_projection = (graph[-1] & distill_in_conflict & distill_gap_feasible & ~lnav_heading_turn
                                   & (teacher_correction > 1e-4))
             gap_mpc_labels_recorded += learned_projection.sum()
@@ -742,6 +746,19 @@ def train(args, *, monitor=None):
     lnav_max_overlap = getattr(args, "lnav_heading_max_overlap_degree", 0)
     if lnav_max_overlap < 0 or (lnav_max_overlap > 0 and lnav_hdg_pen <= 0):
         raise ValueError("LNAV heading overlap degree threshold must be nonnegative and requires --lnav-heading-penalty")
+    sat_proj_scale = getattr(args, "saturated_projection_scale", 1.0)
+    if not isfinite(sat_proj_scale) or not 0.0 <= sat_proj_scale <= 1.0:
+        raise ValueError("Saturated projection scale must be in [0, 1]")
+    if sat_proj_scale < 1.0 and lnav_max_overlap <= 0:
+        raise ValueError("Saturated projection scale requires positive --lnav-heading-max-overlap-degree")
+    sat_mode_floor = getattr(args, "saturated_mode_floor_weight", 0.0)
+    if not isfinite(sat_mode_floor) or sat_mode_floor < 0.0:
+        raise ValueError("Saturated mode floor weight must be finite and nonnegative")
+    if sat_mode_floor > 0.0 and lnav_max_overlap <= 0:
+        raise ValueError("Saturated mode floor weight requires positive --lnav-heading-max-overlap-degree")
+    balance_prot_term = getattr(args, "balance_protection_terminal_replay", False)
+    if balance_prot_term and (not args.terminal_replay or not args.unprotected_rollout_fraction):
+        raise ValueError("Protection-balanced terminal replay requires --terminal-replay and --unprotected-rollout-fraction")
     proj_final = getattr(args, "projection_weight_final", None)
     proj_decay = getattr(args, "projection_decay_updates", 0)
     if proj_decay < 0 or (proj_final is not None and (not isfinite(proj_final) or proj_final < 0)):
@@ -810,8 +827,8 @@ def train(args, *, monitor=None):
         raise ValueError("Zero-proposal distillation teacher requires --equivariant-distill-teacher")
     actor_dense_risk = args.dense_risk or getattr(args, "actor_dense_risk", False)
     actor_overlap_risk = args.overlap_risk or getattr(args, "actor_overlap_risk", False)
-    if args.expected_mode_risk and (args.raw_risk_weight <= 0 or actor_dense_risk or actor_overlap_risk):
-        raise ValueError("Expected mode risk requires positive raw risk weight and the standard risk geometry")
+    if args.expected_mode_risk and args.raw_risk_weight <= 0:
+        raise ValueError("Expected mode risk requires positive raw risk weight")
     if args.resume and args.initialize:
         raise ValueError("Choose either a fresh initialization or a training checkpoint resume")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -899,6 +916,8 @@ def train(args, *, monitor=None):
                   safe_navigation_min_cross_track=safe_min_ct,
                   lnav_heading_penalty=lnav_hdg_pen,
                   lnav_heading_max_overlap_degree=lnav_max_overlap,
+                  saturated_projection_scale=sat_proj_scale,
+                  saturated_mode_floor_weight=sat_mode_floor,
                   head_on_anchor=args.head_on_anchor, safe_navigation_weight=args.safe_navigation_weight,
                   anchor_categories=tuple(MIXTURE_NAMES.index(name) for name in args.anchor_families),
                   anchor_all_active=getattr(args, "anchor_all_active", False),
@@ -1058,6 +1077,8 @@ def build_parser():
     parser.add_argument("--stratified-replay", action="store_true")
     parser.add_argument("--terminal-replay", action="store_true",
                         help="Reserve part of each family in critic batches for arrival and collision transitions")
+    parser.add_argument("--balance-protection-terminal-replay", action="store_true",
+                        help="Split collision terminal-replay quotas 50/50 between protected and unprotected rollouts")
     parser.add_argument("--actor-collision-replay-fraction", type=float, default=0.0,
                         help="Fraction of each family in actor batches sampled from collision/pre-collision window transitions (requires --terminal-replay)")
     parser.add_argument("--topology-replay", action="store_true",
@@ -1175,6 +1196,10 @@ def build_parser():
                         help="Relative penalty on HDG mode probability for on-route (LNAV=1) aircraft inside the conflict graph")
     parser.add_argument("--lnav-heading-max-overlap-degree", type=int, default=0,
                         help="If > 0, only apply --lnav-heading-penalty when horizontally converging neighbor count <= this value (releases HDG in vertically saturated 4-6 ac conflicts)")
+    parser.add_argument("--saturated-projection-scale", type=float, default=1.0,
+                        help="Scale factor in [0, 1] for non-HDG projection distillation on vertically saturated aircraft (overlap_degree > --lnav-heading-max-overlap-degree)")
+    parser.add_argument("--saturated-mode-floor-weight", type=float, default=0.0,
+                        help="Uniform-prior KL mode-floor weight on vertically saturated aircraft so dead HDG/SPD logits receive non-vanishing risk/Q gradients")
     parser.add_argument("--projection-weight", type=float, default=0.0)
     parser.add_argument("--projection-weight-final", type=float, default=None,
                         help="Optional final distillation weight for cosine decay starting after critic warmup")
