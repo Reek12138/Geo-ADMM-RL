@@ -100,12 +100,70 @@ def build_matrix(preset: str = "full") -> list[SuiteCell]:
             aircraft=12, airspace_half_km=150.0, max_steps=420, seeds=seeds_small, seed=85101,
             extra_args=("--admm-communication-period", "24", "--admm-packet-loss", "0.3"),
         ),
+        # Dimension F: Sensing Range & Lookahead Horizon Sweep (20 km short vs 50 km long vs 65 km / 180s strategic)
+        SuiteCell(
+            name="sensing_20km_short_12ac",
+            dimension="sensing_range",
+            families=("crossing4", "crossing6", "head_on", "merge_funnel", "complex_airspace"),
+            aircraft=12, airspace_half_km=150.0, max_steps=420, seeds=seeds_small, seed=86101,
+            extra_args=("--detection-km", "20"),
+        ),
+        SuiteCell(
+            name="sensing_50km_long_20ac",
+            dimension="sensing_range",
+            families=("crossing6", "crossing8", "merge_funnel", "multi_hotspot", "complex_airspace"),
+            aircraft=20, airspace_half_km=150.0, max_steps=460, seeds=seeds_small, seed=86201,
+            extra_args=("--detection-km", "50", "--horizon-seconds", "150"),
+        ),
+        SuiteCell(
+            name="sensing_65km_h180_24ac",
+            dimension="sensing_range",
+            families=("crossing6", "crossing8", "merge_funnel", "multi_hotspot", "complex_airspace"),
+            aircraft=24, airspace_half_km=200.0, max_steps=540, seeds=seeds_small, seed=86301,
+            timed_departures=True,
+            extra_args=("--detection-km", "65", "--horizon-seconds", "180"),
+        ),
+        # Dimension G: Heterogeneous Aircraft Models (mixed commercial & full widebody+narrowbody+regional+bizjet+turboprop)
+        SuiteCell(
+            name="fleet_mixed_commercial_16ac",
+            dimension="heterogeneous_fleet",
+            families=("crossing6", "merge_funnel", "corridor_overtake", "multi_hotspot", "complex_airspace"),
+            aircraft=16, airspace_half_km=150.0, max_steps=460, seeds=seeds_small, seed=87101,
+            extra_args=("--fleet-profile", "mixed_commercial"),
+        ),
+        SuiteCell(
+            name="fleet_mixed_full_20ac",
+            dimension="heterogeneous_fleet",
+            families=("crossing6", "merge_funnel", "corridor_overtake", "gust_yaw_mixed", "complex_airspace"),
+            aircraft=20, airspace_half_km=150.0, max_steps=520, seeds=seeds_small, seed=87201,
+            timed_departures=True,
+            extra_args=("--fleet-profile", "mixed_full"),
+        ),
+        # Dimension H: Composite Realistic Complex Airspace (heterogeneous fleet + long-range sensing + staggered 24-30 ac)
+        SuiteCell(
+            name="complex_airspace_mixed_24ac_50km",
+            dimension="complex_airspace",
+            families=("complex_airspace", "multi_hotspot", "merge_funnel", "corridor_overtake", "gust_yaw_mixed"),
+            aircraft=24, airspace_half_km=150.0, max_steps=540, seeds=seeds_small, seed=88101,
+            timed_departures=True,
+            extra_args=("--fleet-profile", "mixed_full", "--detection-km", "50", "--horizon-seconds", "150"),
+        ),
+        SuiteCell(
+            name="complex_airspace_dense_30ac_200km",
+            dimension="complex_airspace",
+            families=("complex_airspace", "crossing8", "multi_hotspot", "merge_funnel"),
+            aircraft=30, airspace_half_km=200.0, max_steps=600, seeds=seeds_small, seed=88201,
+            timed_departures=True,
+            extra_args=("--fleet-profile", "mixed_commercial", "--detection-km", "55", "--horizon-seconds", "160"),
+        ),
     ]
     if preset == "quick":
         return [c for c in cells if c.name in {
             "scale_75km_compact_12ac", "count_20ac_dense", "count_30ac_extrapolation",
             "scenarios_extended_12ac", "stream_staggered_24ac",
         }]
+    if preset == "complex":
+        return [c for c in cells if c.dimension in {"sensing_range", "heterogeneous_fleet", "complex_airspace"}]
     return cells
 
 
@@ -155,7 +213,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--navdata", type=Path, required=True)
     parser.add_argument("--device", choices=("cpu", "ppu", "cuda"), default="ppu")
-    parser.add_argument("--preset", choices=("quick", "full"), default="full")
+    parser.add_argument("--preset", choices=("quick", "complex", "full"), default="full")
     parser.add_argument("--parallel-pairs", type=int, default=6)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--num-shards", type=int, default=1)

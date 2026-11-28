@@ -9,6 +9,9 @@ from bluesky.tools.aero import Rearth, ft, kts
 import numpy as np
 import torch
 
+from envs.bluesky_fleet import (
+    fleet_icaos, is_legacy_fleet, sample_fleet_cas_kts, sample_fleet_indices, validate_fleet_profile,
+)
 from envs.bluesky_graph import SCALE, traffic_graph
 from envs.bluesky_traffic import sample_routes
 
@@ -17,14 +20,16 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
     def __init__(self, config, *, workdir, family="upstream", timed_departures=False, correlated_yaw=False,
                  training_yaw_degrees=None,
                  detection_metres=SCALE.detection, geodesic_navigation=False, cross_track_observation=False,
-                 far_conflict_observation=False, selected_altitude_observation=False, include_potential=True):
+                 far_conflict_observation=False, selected_altitude_observation=False, include_potential=True,
+                 horizon_seconds=SCALE.horizon, fleet_profile="b737"):
         bs.init(mode="sim", detached=True, workdir=str(workdir))
         super().__init__(config, init_bluesky=False)
         self.family = family
         self.timed_departures = timed_departures
         self.correlated_yaw = correlated_yaw
         self.training_yaw_degrees = training_yaw_degrees
-        self.observation_scale = replace(SCALE, detection=detection_metres)
+        self.observation_scale = replace(SCALE, detection=detection_metres, horizon=horizon_seconds)
+        self.fleet_profile = validate_fleet_profile(fleet_profile)
         self.geodesic_navigation = geodesic_navigation
         self.cross_track_observation = cross_track_observation
         self.far_conflict_observation = far_conflict_observation
@@ -58,7 +63,14 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
                           routes.altitude_ft, routes.cas_kts)
         )
         yaw = routes.yaw_deg[0].numpy()[active]
-        data = (slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw)
+        if is_legacy_fleet(self.fleet_profile):
+            actypes = np.array([self.cfg.actype] * len(slots), dtype=object)
+        else:
+            fleet_idx = sample_fleet_indices(self.fleet_profile, 1, self.cfg.aircraft_per_env, self.layout_generator, "cpu")
+            fleet_cas = sample_fleet_cas_kts(self.fleet_profile, fleet_idx, self.layout_generator, routes.cas_kts.dtype)
+            speed = fleet_cas[0].numpy()[active].astype(np.float64)
+            actypes = np.array(fleet_icaos(self.fleet_profile, fleet_idx[0].numpy()[active]), dtype=object)
+        data = (slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, actypes)
         release = routes.departure_seconds[0].numpy()[active]
         waiting = release > 0.0
         if waiting.any():
@@ -80,7 +92,7 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
             else:
                 self.pending_departures[env_id] = schedule[~due], tuple(values[~due] for values in data)
 
-    def _create_aircraft(self, env_id, slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, *,
+    def _create_aircraft(self, env_id, slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, actypes=None, *,
                          initial_heading=None, callsigns=None):
         cfg, traf = self.cfg, bs.traf
         n = len(slots)
@@ -93,7 +105,8 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
                  [f"E{env_id}A{index}" for index in range(self._uid_counter + 1, self._uid_counter + n + 1)])
         self._uid_counter += n
         self.launched_aircraft += n
-        traf.cre(acids, actype=cfg.actype, aclat=lat, aclon=lon, achdg=heading, acalt=altitude * ft, acspd=speed * kts)
+        ac_type_arg = cfg.actype if actypes is None else [str(t) for t in actypes]
+        traf.cre(acids, actype=ac_type_arg, aclat=lat, aclon=lon, achdg=heading, acalt=altitude * ft, acspd=speed * kts)
         for slot in range(n):
             idx = start_idx + slot
             route = traf.ap.route[idx]

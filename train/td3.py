@@ -643,13 +643,22 @@ def _anchor_loss(policy, reference, graph, airspaces=None, *, include_off_route=
 
 _OPTIONAL_ACTOR_KEY_MARKERS = (
     "encoder.embed_vertical.",
+    "encoder.embed_horizontal.",
     ".global_norm.",
     ".global_qkv.",
     ".global_adj_bias",
     ".global_out.",
+    ".spatial_bias.",
+    "encoder.layers.3.",
+    "encoder.layers.4.",
+    "encoder.layers.5.",
     "vertical_to_router.",
     "vertical_to_altitude.",
     "action_refine.",
+    "router_branch.",
+    "speed_branch.",
+    "altitude_branch.",
+    "heading_branch.",
 )
 
 

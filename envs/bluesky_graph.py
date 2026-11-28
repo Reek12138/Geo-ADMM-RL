@@ -27,6 +27,7 @@ class ObservationProfile:
     cross_track_observation: bool = False
     far_conflict_observation: bool = False
     selected_altitude_observation: bool = False
+    horizon_seconds: float = SCALE.horizon
 
     def __post_init__(self):
         if not isfinite(self.detection_metres) or self.detection_metres <= 0:
@@ -39,6 +40,23 @@ class ObservationProfile:
             raise ValueError("Far conflict observation must be a boolean")
         if not isinstance(self.selected_altitude_observation, bool):
             raise ValueError("Selected altitude observation must be a boolean")
+        if not isfinite(self.horizon_seconds) or self.horizon_seconds <= 0:
+            raise ValueError("Lookahead horizon must be positive and finite")
+
+    def to_scale(self):
+        return replace(SCALE, detection=self.detection_metres, horizon=self.horizon_seconds)
+
+    def checkpoint_dict(self):
+        data = {
+            "detection_metres": self.detection_metres,
+            "geodesic_navigation": self.geodesic_navigation,
+            "cross_track_observation": self.cross_track_observation,
+            "far_conflict_observation": self.far_conflict_observation,
+            "selected_altitude_observation": self.selected_altitude_observation,
+        }
+        if self.horizon_seconds != SCALE.horizon:
+            data["horizon_seconds"] = self.horizon_seconds
+        return data
 
 
 def _bearing(latitude, target_latitude, longitude_delta):
@@ -66,7 +84,8 @@ def _far_horizontal_candidates(position, direction, speed, active, scale):
     relative_velocity = velocity.unsqueeze(-2) - velocity.unsqueeze(-3)
     distance = displacement.norm(dim=-1)
     closest, time, _ = closest_approach(displacement, relative_velocity, scale.horizon)
-    candidates = ((distance > scale.detection) & (distance <= 50_000.0)
+    far_max = 50_000.0 if scale.detection <= 35_000.0 else max(50_000.0, scale.detection + 20_000.0)
+    candidates = ((distance > scale.detection) & (distance <= far_max)
                   & (closest < scale.horizontal_radius) & active.unsqueeze(-1) & active.unsqueeze(-2))
     return candidates, time
 

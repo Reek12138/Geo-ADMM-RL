@@ -10,6 +10,7 @@ from envs.bluesky_graph import METRES_PER_DEGREE, RADIANS
 
 FAMILIES = ("upstream", "mixed", "full_mixture", "crossing3", "crossing4", "crossing6", "head_on",
             "yaw_plus15", "yaw_minus15")
+TRAINING_MIXTURES = ("complex_mixture",)
 MIXTURE_NAMES = ("crossing", "head_on", "yaw")
 HELD_TOPOLOGIES = ("crossing13", "crossing15", "crossing17")
 EXTENDED_SCENARIOS = (
@@ -21,15 +22,21 @@ EXTENDED_SCENARIOS = (
     "ring_ccw",
     "bottleneck_alt2",
     "gust_yaw_mixed",
+    "complex_airspace",
 )
-ALL_FAMILIES = FAMILIES + HELD_TOPOLOGIES + EXTENDED_SCENARIOS
+ALL_FAMILIES = FAMILIES + TRAINING_MIXTURES + HELD_TOPOLOGIES + EXTENDED_SCENARIOS
 _FIXED_ROUTE_COUNTS = {
     "crossing3": 3, "crossing4": 4, "crossing6": 6, "crossing8": 8,
     "crossing13": 13, "crossing15": 15, "crossing17": 17,
     "head_on": 2, "yaw_plus15": 6, "yaw_minus15": 6,
     "merge_funnel": 4, "corridor_overtake": 2, "multi_hotspot": 6,
     "ring_cw": 6, "ring_ccw": 6, "bottleneck_alt2": 8, "gust_yaw_mixed": 6,
+    "complex_airspace": 6,
 }
+_COMPLEX_POOL = (
+    "merge_funnel", "corridor_overtake", "multi_hotspot",
+    "ring_cw", "ring_ccw", "bottleneck_alt2", "complex_airspace",
+)
 
 
 @dataclass
@@ -163,6 +170,44 @@ def _sample_extended_scenario(family, envs, aircraft, center_lat, center_lon, ha
         sign = torch.where(uniform(shape, 0.0, 1.0) >= 0.5, 1.0, -1.0)
         yaw = sign * mag
         category = torch.full((envs, 1), 2, device=device, dtype=torch.long)
+    elif family == "complex_airspace":
+        # Composite sector combining terminal merge funnel (lanes 0-1), opposing fast/slow corridor (lanes 2-3),
+        # and gust-disturbed cross-cutting traffic (lanes 4-5) with guaranteed >=40 km inter-lane spawn separation.
+        azimuth = base + 2 * pi * lane / routes + uniform(shape, -0.05, 0.05)
+        along = torch.stack((azimuth.sin(), azimuth.cos()), dim=-1)
+        normal = torch.stack((along[..., 1], -along[..., 0]), dim=-1)
+        sway = uniform(shape, -2_500.0 * scale, 2_500.0 * scale)
+        entrance = start_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+
+        axis = torch.stack((base.sin(), base.cos()), dim=-1).expand(envs, aircraft, 2)
+        perp = torch.stack((axis[..., 1], -axis[..., 0]), dim=-1)
+        is_merge = (lane < 2).expand(shape)
+        is_corridor = ((lane >= 2) & (lane < 4)).expand(shape)
+        is_gust = (lane >= 4).expand(shape)
+
+        # Merge funnel targets shared south hotspot -> common exit corridor
+        merge_exit = -goal_radius.unsqueeze(-1) * axis + uniform(shape, -1_800.0, 1_800.0).unsqueeze(-1) * perp
+        # Corridor lanes cross through northern hotspot on opposing fast/slow tracks
+        corr_hotspot = (-0.18 * radius) * axis + uniform(shape, -1_500.0 * scale, 1_500.0 * scale).unsqueeze(-1) * perp
+        corr_ray = corr_hotspot - entrance
+        corr_dir = corr_ray / corr_ray.norm(dim=-1, keepdim=True).clamp_min(1.0)
+        corr_exit = corr_hotspot + goal_radius.unsqueeze(-1) * corr_dir
+        # Gust-disturbed lanes cut directly across the sector
+        gust_exit = -goal_radius.unsqueeze(-1) * along + sway.unsqueeze(-1) * normal
+
+        exit_xy = torch.where(is_merge.unsqueeze(-1), merge_exit,
+                              torch.where(is_corridor.unsqueeze(-1), corr_exit, gust_exit))
+        layer = torch.randint(0, 4, shape, device=device, generator=rng)
+        altitude = (20000 + 300 * layer).to(dtype=dtype)
+        slow_cas = uniform(shape, 212.0, 232.0)
+        fast_cas = uniform(shape, 265.0, 286.0)
+        nom_cas = uniform(shape, 230.0, 268.0)
+        corr_cas = torch.where((wave % 2 == 0).expand(shape), slow_cas, fast_cas)
+        cas = torch.where(is_corridor, corr_cas, nom_cas)
+        gust_mag = uniform(shape, 10.0, 20.0)
+        gust_sign = torch.where(uniform(shape, 0.0, 1.0) >= 0.5, 1.0, -1.0)
+        yaw = torch.where(is_gust, gust_sign * gust_mag, torch.zeros(shape, device=device, dtype=dtype))
+        category = torch.zeros((envs, 1), device=device, dtype=torch.long)
     else:
         raise ValueError(f"Unknown extended scenario: {family}")
 
@@ -175,8 +220,58 @@ def _sample_extended_scenario(family, envs, aircraft, center_lat, center_lon, ha
                   departure_seconds, routes.squeeze(-1))
 
 
+def _sample_complex_mixture(envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+                            *, timed_departures=False, correlated_yaw=False, training_yaw_degrees=None):
+    """Mix 60% standard full_mixture with 40% diverse complex airspace geometries for broad generalization."""
+    base = sample_routes(
+        "full_mixture", envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+        timed_departures=timed_departures, correlated_yaw=correlated_yaw, training_yaw_degrees=training_yaw_degrees,
+    )
+    use_complex = torch.rand(envs, device=device, generator=rng) >= 0.60
+    if not use_complex.any():
+        return base
+    choice = torch.randint(0, len(_COMPLEX_POOL), (envs,), device=device, generator=rng)
+    slots = torch.arange(aircraft, device=device)
+    fleet = torch.randint(min(8, aircraft), aircraft + 1, (envs, 1), device=device, generator=rng)
+    fields_map = {
+        "latitude": base.latitude.clone(),
+        "longitude": base.longitude.clone(),
+        "goal_latitude": base.goal_latitude.clone(),
+        "goal_longitude": base.goal_longitude.clone(),
+        "altitude_ft": base.altitude_ft.clone(),
+        "cas_kts": base.cas_kts.clone(),
+        "yaw_deg": base.yaw_deg.clone(),
+        "active": base.active.clone(),
+        "category": base.category.clone(),
+        "departure_seconds": base.departure_seconds.clone(),
+        "route_count": base.route_count.clone(),
+    }
+    for idx, scen in enumerate(_COMPLEX_POOL):
+        mask = use_complex & (choice == idx)
+        if not mask.any():
+            continue
+        sub = _sample_extended_scenario(
+            scen, envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+            timed_departures=timed_departures,
+        )
+        m2 = mask.unsqueeze(-1)
+        for key in ("latitude", "longitude", "goal_latitude", "goal_longitude",
+                    "altitude_ft", "cas_kts", "yaw_deg", "departure_seconds"):
+            fields_map[key] = torch.where(m2, getattr(sub, key), fields_map[key])
+        fields_map["active"] = torch.where(m2, slots < fleet, fields_map["active"])
+        fields_map["category"] = torch.where(mask, sub.category, fields_map["category"])
+        fields_map["route_count"] = torch.where(mask, sub.route_count, fields_map["route_count"])
+    return Routes(**fields_map)
+
+
 def sample_routes(family, envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype=torch.float32,
                   *, timed_departures=False, correlated_yaw=False, training_yaw_degrees=None):
+    if family == "complex_mixture":
+        return _sample_complex_mixture(
+            envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+            timed_departures=timed_departures, correlated_yaw=correlated_yaw,
+            training_yaw_degrees=training_yaw_degrees,
+        )
     if correlated_yaw and family != "full_mixture":
         raise ValueError("Correlated yaw is enabled only for the full training mixture")
     if family in EXTENDED_SCENARIOS and family != "crossing8":

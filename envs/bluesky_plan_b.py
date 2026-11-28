@@ -7,9 +7,12 @@ import torch
 from torch.nn.functional import one_hot
 
 from bluesky.rl_gpu import TorchAirspaceState, TorchVecAirspaceEnv
-from bluesky.rl_gpu.aero_torch import FT, KTS, vcas2tas_torch
+from bluesky.rl_gpu.aero_torch import FT, G0, KTS, REARTH, vcas2tas_torch, vtas2cas_torch
 from bluesky.rl_gpu.physics_torch import bearing_deg_torch, haversine_km_torch
 from core.conflict_graph import cylinder_interval, native_vertical_radius
+from envs.bluesky_fleet import (
+    fleet_kinematics_tensors, is_legacy_fleet, sample_fleet_cas_kts, sample_fleet_indices, validate_fleet_profile,
+)
 from envs.bluesky_graph import METRES_PER_DEGREE, RADIANS, SCALE, traffic_graph
 from envs.bluesky_traffic import sample_routes
 
@@ -19,7 +22,7 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
                  correlated_yaw=False,
                  detection_metres=SCALE.detection, geodesic_navigation=False, cross_track_observation=False,
                  native_contact_tolerance=False, event_checks_per_decision=1, far_conflict_observation=False,
-                 selected_altitude_observation=False):
+                 selected_altitude_observation=False, horizon_seconds=SCALE.horizon, fleet_profile="b737"):
         super().__init__(config, perf=perf)
         self.route_count = torch.zeros_like(self.step_counts, dtype=torch.long)
         if event_checks_per_decision < 1 or self.substeps % event_checks_per_decision:
@@ -29,7 +32,10 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         self.event_checks_per_decision = self.substeps if audit_physics else event_checks_per_decision
         self.timed_departures = timed_departures
         self.correlated_yaw = correlated_yaw
-        self.observation_scale = replace(SCALE, detection=detection_metres)
+        self.observation_scale = replace(SCALE, detection=detection_metres, horizon=horizon_seconds)
+        self.fleet_profile = validate_fleet_profile(fleet_profile)
+        self.kinematics = None
+        self.fresh_kinematics = None
         self.geodesic_navigation = geodesic_navigation
         self.cross_track_observation = cross_track_observation
         self.far_conflict_observation = far_conflict_observation
@@ -41,12 +47,20 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
             state = super()._sample_envs(num_envs)
             self.fresh_category = torch.zeros(num_envs, dtype=torch.long, device=self.device)
             self.fresh_route_count = self.fresh_category
+            self.fresh_kinematics = None
             return state
         cfg = self.cfg
         route = sample_routes(self.family, num_envs, cfg.max_aircraft, cfg.center_lat, cfg.center_lon,
                               cfg.airspace_half_km, self.gen, self.device, self.dtype,
                               timed_departures=self.timed_departures, correlated_yaw=self.correlated_yaw)
-        alt, cas = route.altitude_ft * FT, route.cas_kts * KTS
+        cas_kts = route.cas_kts
+        if is_legacy_fleet(self.fleet_profile):
+            self.fresh_kinematics = None
+        else:
+            fleet_idx = sample_fleet_indices(self.fleet_profile, num_envs, cfg.max_aircraft, self.gen, self.device)
+            cas_kts = sample_fleet_cas_kts(self.fleet_profile, fleet_idx, self.gen, self.dtype)
+            self.fresh_kinematics = fleet_kinematics_tensors(self.fleet_profile, fleet_idx, self.dtype)
+        alt, cas = route.altitude_ft * FT, cas_kts * KTS
         tas = vcas2tas_torch(cas, alt)
         heading = bearing_deg_torch(route.latitude, route.longitude, route.goal_latitude, route.goal_longitude)
         heading = (heading + route.yaw_deg) % 360.0
@@ -64,6 +78,7 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
 
     def reset(self):
         self.state = self._sample_envs(self.cfg.num_envs)
+        self.kinematics = self.fresh_kinematics
         if self.selected_altitude_observation:
             self.route_altitude = self.state.alt.clone()
         self.step_counts.zero_()
@@ -85,6 +100,11 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
             field.name: torch.where(mask, getattr(fresh, field.name), getattr(self.state, field.name))
             for field in fields(TorchAirspaceState)
         })
+        if self.kinematics is not None and self.fresh_kinematics is not None:
+            self.kinematics = {
+                key: torch.where(mask, self.fresh_kinematics[key], self.kinematics[key])
+                for key in self.kinematics
+            }
         origins = torch.stack((fresh.lat, fresh.lon), dim=-1)
         self.origins = torch.where(mask.unsqueeze(-1), origins, self.origins)
         if self.selected_altitude_observation:
@@ -97,6 +117,77 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
             self.launched_aircraft += (fresh.active & mask).sum()
         self.traffic_draws += (one_hot(self.fresh_category, 3) * mask).sum(dim=0)
         self.step_counts = torch.where(done_mask, 0, self.step_counts)
+
+    def _step_physics_heterogeneous(self, state, simdt, n_substeps):
+        """Vectorized per-aircraft heterogeneous kinematics matching TorchBlueSkyCore equations."""
+        p = self.core.perf
+        k = self.kinematics
+        lat, lon, alt = state.lat, state.lon, state.alt
+        tas, cas, hdg, vs = state.tas, state.cas, state.hdg, state.vs
+        gsnorth, gseast, gs = state.gsnorth, state.gseast, state.gs
+        sel_cas = torch.clamp(state.sel_cas, min=k["cas_min_mps"], max=k["cas_max_mps"])
+        sel_alt = torch.clamp(state.sel_alt, p.alt_min_m, p.alt_max_m)
+        sel_hdg = state.sel_hdg
+        ap_vs = torch.where(
+            state.sel_vs.abs() > 1e-4,
+            torch.minimum(state.sel_vs.abs(), k["vs_max_mps"]),
+            k["vs_def_mps"],
+        )
+        axmax = k["axmax_mps2"]
+        tan_bank = k["tan_bank"]
+        for _ in range(int(n_substeps)):
+            lnav_hdg = bearing_deg_torch(lat, lon, state.goal_lat, state.goal_lon)
+            cmd_hdg = torch.where(state.swlnav, lnav_hdg, sel_hdg)
+            cmd_tas = vcas2tas_torch(sel_cas, alt)
+
+            delta_spd = cmd_tas - tas
+            need_ax = delta_spd.abs() > (simdt * axmax)
+            ax = torch.where(need_ax, torch.sign(delta_spd) * axmax, torch.zeros_like(tas))
+            tas_next = torch.where(need_ax, tas + ax * simdt, cmd_tas)
+
+            turnrate_deg = torch.rad2deg((G0 * tan_bank) / torch.clamp(tas_next, min=p.eps))
+            delhdg = torch.remainder(cmd_hdg - hdg + 180.0, 360.0) - 180.0
+            swhdgsel = delhdg.abs() > (simdt * turnrate_deg)
+            hdg_next = torch.remainder(
+                torch.where(swhdgsel, hdg + simdt * turnrate_deg * torch.sign(delhdg), cmd_hdg),
+                360.0,
+            )
+
+            delta_alt = sel_alt - alt
+            capture_thr = 1.05 * torch.maximum((simdt * ap_vs).abs(), (simdt * vs).abs())
+            swaltsel = delta_alt.abs() > capture_thr
+            target_vs = torch.where(swaltsel, torch.sign(delta_alt) * ap_vs, torch.zeros_like(vs))
+            delta_vs = target_vs - vs
+            need_az = delta_vs.abs() > p.az_mps2
+            az = torch.where(need_az, torch.sign(delta_vs) * p.az_mps2, torch.zeros_like(vs))
+            vs_next = torch.where(need_az, vs + az * simdt, target_vs)
+
+            hdg_rad = torch.deg2rad(hdg_next)
+            gsnorth_next = tas_next * torch.cos(hdg_rad)
+            gseast_next = tas_next * torch.sin(hdg_rad)
+            gs_next = tas_next
+
+            alt_next = torch.where(swaltsel, alt + vs_next * simdt, sel_alt)
+            lat_next = lat + torch.rad2deg(simdt * gsnorth_next / REARTH)
+            coslat = torch.clamp(torch.cos(torch.deg2rad(lat_next)), min=1e-4)
+            lon_next = torch.remainder(
+                lon + torch.rad2deg(simdt * gseast_next / coslat / REARTH) + 180.0,
+                360.0,
+            ) - 180.0
+            cas_next = vtas2cas_torch(tas_next, alt_next)
+
+            lat = torch.where(state.active, lat_next, lat)
+            lon = torch.where(state.active, lon_next, lon)
+            alt = torch.where(state.active, alt_next, alt)
+            tas = torch.where(state.active, tas_next, tas)
+            cas = torch.where(state.active, cas_next, cas)
+            hdg = torch.where(state.active, hdg_next, hdg)
+            vs = torch.where(state.active, vs_next, vs)
+            gsnorth = torch.where(state.active, gsnorth_next, gsnorth)
+            gseast = torch.where(state.active, gseast_next, gseast)
+            gs = torch.where(state.active, gs_next, gs)
+        return replace(state, lat=lat, lon=lon, alt=alt, tas=tas, cas=cas, hdg=hdg, vs=vs,
+                       gsnorth=gsnorth, gseast=gseast, gs=gs, sel_cas=sel_cas, sel_alt=sel_alt)
 
     def _commands(self, state, actions):
         cfg = self.cfg
@@ -144,7 +235,9 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
     def step(self, actions):
         # Keep the original kernel path for historical throughput comparisons.
         groups = self.event_checks_per_decision
-        if self.family != "full_mixture" and groups == 1 and not (self.audit_physics or self.native_contact_tolerance):
+        heterogeneous = self.kinematics is not None
+        if (self.family not in ("full_mixture", "complex_mixture") and not heterogeneous
+                and groups == 1 and not (self.audit_physics or self.native_contact_tolerance)):
             return super().step(actions)
         self.distinct = ~torch.eye(actions.shape[-2], dtype=torch.bool, device=self.device)
         state = self._commands(self.state, actions.to(self.dtype))
@@ -153,7 +246,10 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         collided, arrived, exits = (torch.zeros_like(state.active) for _ in range(3))
         ticks = self.substeps // groups
         for group in range(groups):
-            next_state = self.core.step_physics(state, simdt=self.cfg.sim_dt, n_substeps=ticks)
+            if heterogeneous:
+                next_state = self._step_physics_heterogeneous(state, simdt=self.cfg.sim_dt, n_substeps=ticks)
+            else:
+                next_state = self.core.step_physics(state, simdt=self.cfg.sim_dt, n_substeps=ticks)
             new_collision, new_arrival, new_exit = self._events(state, next_state, ticks * self.cfg.sim_dt, route)
             collided |= new_collision
             arrived |= new_arrival

@@ -36,6 +36,8 @@ class WorkerConfig:
     navdata: Path | None = None
     include_potential: bool = True
     airspace_half_km: float = 150.0
+    horizon_seconds: float = SCALE.horizon
+    fleet_profile: str = "b737"
 
 
 def _worker(connection, cfg, workdir):
@@ -60,7 +62,9 @@ def _worker(connection, cfg, workdir):
            cross_track_observation=cfg.cross_track_observation,
            far_conflict_observation=cfg.far_conflict_observation,
            selected_altitude_observation=cfg.selected_altitude_observation,
-           include_potential=cfg.include_potential)
+           include_potential=cfg.include_potential,
+           horizon_seconds=cfg.horizon_seconds,
+           fleet_profile=cfg.fleet_profile)
         if cfg.native:
             from bluesky.rl import enable_rl_fast_mode
             enable_rl_fast_mode(False, simdt=cfg.dt)

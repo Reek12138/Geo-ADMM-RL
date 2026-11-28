@@ -14,8 +14,9 @@ from time import perf_counter, sleep
 import torch
 
 from core.conflict_graph import greedy_colors
+from envs.bluesky_fleet import FLEET_PROFILES, validate_fleet_profile
 from envs.bluesky_graph import (
-    CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SELECTED_ALTITUDE_EDGE_FEATURES,
+    CROSS_TRACK_NODE_FEATURE, FAR_CONFLICT_FEATURES, SCALE, SELECTED_ALTITUDE_EDGE_FEATURES,
     SELECTED_ALTITUDE_NODE_FEATURE, ObservationProfile,
 )
 from envs.bluesky_safety import lookahead_risk, protected_command
@@ -29,6 +30,8 @@ from train.td3 import (
 
 def _environment(args, device):
     half_km = float(getattr(args, "airspace_half_km", 150.0))
+    horizon_s = float(getattr(args, "lookahead_horizon", SCALE.horizon) or SCALE.horizon)
+    fleet_profile = validate_fleet_profile(getattr(args, "fleet_profile", "b737"))
     if args.plan in ("a", "native"):
         from envs.bluesky_workers import NativeWorkers, WorkerConfig
 
@@ -43,7 +46,9 @@ def _environment(args, device):
                               far_conflict_observation=args.far_conflict_observation,
                               selected_altitude_observation=args.selected_altitude_observation,
                               navdata=getattr(args, "navdata", None),
-                              airspace_half_km=half_km)
+                              airspace_half_km=half_km,
+                              horizon_seconds=horizon_s,
+                              fleet_profile=fleet_profile)
         return NativeWorkers(args.workers, config, args.output, device)
 
     from bluesky.rl_gpu import B737PerfConfig, TorchVecEnvConfig
@@ -59,14 +64,16 @@ def _environment(args, device):
         names = ("axmax_mps2", "bank_def_rad", "vs_def_mps")
         perf = B737PerfConfig(**{name: measured[name] for name in names})
     return GeoTorchBlueSky(config, family=args.family, perf=perf, timed_departures=args.timed_departures,
-                          audit_physics=bool(args.collision_critic_weight and args.family != "full_mixture"
+                          audit_physics=bool(args.collision_critic_weight and args.family not in ("full_mixture", "complex_mixture")
                                              and args.event_checks_per_decision == 1),
                           detection_metres=1000 * args.detection_km, geodesic_navigation=args.geodesic_navigation,
                           correlated_yaw=args.correlated_yaw, cross_track_observation=args.cross_track_observation,
                           native_contact_tolerance=args.native_contact_tolerance,
                           event_checks_per_decision=args.event_checks_per_decision,
                           far_conflict_observation=args.far_conflict_observation,
-                          selected_altitude_observation=args.selected_altitude_observation)
+                          selected_altitude_observation=args.selected_altitude_observation,
+                          horizon_seconds=horizon_s,
+                          fleet_profile=fleet_profile)
 
 
 def _shaping(graph, future, action, terminal):
@@ -129,10 +136,12 @@ def _save(learner, args, decision, totals, filename):
         "training_plan": args.plan,
         "equivariant_actor": getattr(learner.actor, "equivariant_actor", False),
         "outcome_counts": totals.tolist(),
-        "observation_profile": asdict(ObservationProfile(1000 * args.detection_km, args.geodesic_navigation,
-                                                       args.cross_track_observation,
-                                                       args.far_conflict_observation,
-                                                       args.selected_altitude_observation)),
+        "observation_profile": ObservationProfile(
+            1000 * args.detection_km, args.geodesic_navigation,
+            args.cross_track_observation, args.far_conflict_observation,
+            args.selected_altitude_observation,
+            float(getattr(args, "lookahead_horizon", SCALE.horizon) or SCALE.horizon),
+        ).checkpoint_dict(),
     }
     if state["equivariant_actor"]:
         state["admm_warmstart_reflection"] = "even"
@@ -849,6 +858,7 @@ def train(args, *, monitor=None):
     previous_equivariance = bool(source and source.get("equivariant_actor", False))
     args.equivariant_actor = previous_equivariance if equivariant is None else equivariant
     previous = ObservationProfile(**source.get("observation_profile", {})) if source else ObservationProfile()
+    req_horizon = getattr(args, "lookahead_horizon", None)
     profile = ObservationProfile(previous.detection_metres if args.detection_km is None else 1000 * args.detection_km,
                                  previous.geodesic_navigation if args.geodesic_navigation is None
                                  else args.geodesic_navigation,
@@ -857,10 +867,12 @@ def train(args, *, monitor=None):
                                  previous.far_conflict_observation if args.far_conflict_observation is None
                                  else args.far_conflict_observation,
                                  previous.selected_altitude_observation if args.selected_altitude_observation is None
-                                 else args.selected_altitude_observation)
+                                 else args.selected_altitude_observation,
+                                 previous.horizon_seconds if req_horizon is None else float(req_horizon))
     if args.cross_track_weight and not profile.cross_track_observation:
         raise ValueError("Cross-track reward requires the cross-track observation")
     args.detection_km = profile.detection_metres / 1000
+    args.lookahead_horizon = profile.horizon_seconds
     args.geodesic_navigation = profile.geodesic_navigation
     args.cross_track_observation = profile.cross_track_observation
     args.far_conflict_observation = profile.far_conflict_observation
@@ -882,18 +894,38 @@ def train(args, *, monitor=None):
     if anchor is not None and anchor["width"] != args.width:
         raise ValueError("Anchor checkpoint and learner widths differ")
     prev_arch = dict(source.get("actor_architecture", {})) if source else {}
-    v3_all = bool(getattr(args, "v3_architecture", False))
+    v4_all = bool(getattr(args, "v4_architecture", False))
+    v3_all = bool(getattr(args, "v3_architecture", False)) or v4_all
 
-    def _arch_flag(name):
+    def _arch_flag(name, default_on_v4=False):
         value = getattr(args, name, None)
         if value is not None:
             return bool(value)
-        return True if v3_all else bool(prev_arch.get(name, False))
+        if default_on_v4 and v4_all:
+            return True
+        if not default_on_v4 and v3_all:
+            return True
+        return bool(prev_arch.get(name, False))
 
     actor_architecture = {}
     for flag in ("decoupled_altitude", "vertical_context", "global_context", "policy_refinement"):
-        if _arch_flag(flag):
+        if _arch_flag(flag, default_on_v4=False):
             actor_architecture[flag] = True
+    for flag in ("horizontal_context", "spatial_global_context", "mode_conditioned_heads"):
+        if _arch_flag(flag, default_on_v4=True):
+            actor_architecture[flag] = True
+    if actor_architecture.get("spatial_global_context") and not actor_architecture.get("global_context"):
+        actor_architecture["global_context"] = True
+    req_layers = getattr(args, "encoder_layers", None)
+    if req_layers is not None:
+        if req_layers < 1 or req_layers > 6:
+            raise ValueError("Encoder layers must be between 1 and 6")
+        if req_layers != 3:
+            actor_architecture["encoder_layers"] = int(req_layers)
+    elif v4_all:
+        actor_architecture["encoder_layers"] = max(4, int(prev_arch.get("encoder_layers", 3)))
+    elif "encoder_layers" in prev_arch and int(prev_arch["encoder_layers"]) != 3:
+        actor_architecture["encoder_layers"] = int(prev_arch["encoder_layers"])
     if actor_architecture.get("vertical_context") and not profile.selected_altitude_observation:
         actor_architecture["use_selected_altitude"] = False
     anchor_architecture = dict(anchor.get("actor_architecture", {})) if anchor else {}
@@ -1023,6 +1055,8 @@ def build_parser():
     parser.add_argument("--equivariant-actor", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--v3-architecture", action="store_true",
                         help="Enable all 4 v3 actor upgrades: decoupled altitude, 5-layer vertical context, global context attention, and policy refinement")
+    parser.add_argument("--v4-architecture", action="store_true",
+                        help="Enable all v3 + v4 actor upgrades: horizontal/speed context, continuous spatial global attention, mode-conditioned residual heads, and 4-layer encoder")
     parser.add_argument("--decoupled-altitude", action=argparse.BooleanOptionalAction, default=None,
                         help="Decode altitude via committed direction * magnitude instead of sign-cancelling 3-bin expectation")
     parser.add_argument("--vertical-context", action=argparse.BooleanOptionalAction, default=None,
@@ -1031,6 +1065,14 @@ def build_parser():
                         help="Add zero-initialized active-aircraft global self-attention inside each actor GraphLayer")
     parser.add_argument("--policy-refinement", action=argparse.BooleanOptionalAction, default=None,
                         help="Add a zero-initialized nonlinear MLP residual before the actor policy heads")
+    parser.add_argument("--horizontal-context", action=argparse.BooleanOptionalAction, default=None,
+                        help="Extract parity-structured lateral clearance, longitudinal overtake, RSTD speed feasibility, and corridor context")
+    parser.add_argument("--spatial-global-context", action=argparse.BooleanOptionalAction, default=None,
+                        help="Add continuous distance/CPA spatial attention bias to global self-attention over observed graph edges")
+    parser.add_argument("--mode-conditioned-heads", action=argparse.BooleanOptionalAction, default=None,
+                        help="Add zero-initialized decoupled nonlinear residual branches for router, speed, altitude, and heading")
+    parser.add_argument("--encoder-layers", type=int, default=None,
+                        help="Number of GraphFormer encoder layers for the actor (default 3; v4 sets 4 with zero-init extra layers)")
     parser.add_argument("--resume", type=Path, help="Resume counters and optimizer with fresh simulator and replay")
     parser.add_argument("--anchor", type=Path)
     parser.add_argument("--anchor-weight", type=float, default=0.0)
@@ -1046,6 +1088,10 @@ def build_parser():
     parser.add_argument("--aircraft", type=int, default=12)
     parser.add_argument("--sim-dt", type=float, default=0.05)
     parser.add_argument("--detection-km", type=float)
+    parser.add_argument("--lookahead-horizon", type=float, default=None,
+                        help="Conflict-graph lookahead horizon in seconds (default 120.0; increase e.g. to 180.0 with long-range sensing)")
+    parser.add_argument("--fleet-profile", choices=tuple(FLEET_PROFILES), default="b737",
+                        help="Aircraft model or heterogeneous fleet mix (b737, a320, b738, b772, e190, dh8d, mixed_commercial, mixed_full)")
     parser.add_argument("--geodesic-navigation", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--cross-track-observation", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--far-conflict-observation", action=argparse.BooleanOptionalAction, default=None,

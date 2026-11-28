@@ -13,6 +13,7 @@ from warnings import warn
 
 import torch
 
+from envs.bluesky_fleet import FLEET_PROFILES, validate_fleet_profile
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, ObservationProfile
 from envs.bluesky_traffic import EXTENDED_SCENARIOS, HELD_TOPOLOGIES
 from envs.bluesky_safety import protected_command
@@ -34,11 +35,15 @@ def _action_cost(commands):
 def _evaluation_profile(actor, args):
     trained = getattr(actor, "observation_profile", ObservationProfile())
     detected = getattr(args, "detection_metres", None)
+    if detected is None and getattr(args, "detection_km", None) is not None:
+        detected = 1000.0 * float(args.detection_km)
     geodesic = getattr(args, "geodesic_navigation", None)
+    horizon = getattr(args, "horizon_seconds", None)
     return ObservationProfile(trained.detection_metres if detected is None else detected,
                               trained.geodesic_navigation if geodesic is None else geodesic,
                               trained.cross_track_observation, trained.far_conflict_observation,
-                              trained.selected_altitude_observation)
+                              trained.selected_altitude_observation,
+                              trained.horizon_seconds if horizon is None else float(horizon))
 
 
 def _communication_interval(period, control_dt):
@@ -110,7 +115,9 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                        selected_altitude_observation=profile.selected_altitude_observation,
                        navdata=getattr(args, "navdata", None),
                        include_potential=not getattr(args, "without_potential_edges", False),
-                       airspace_half_km=getattr(args, "airspace_half_km", 150.0))
+                       airspace_half_km=getattr(args, "airspace_half_km", 150.0),
+                       horizon_seconds=profile.horizon_seconds,
+                       fleet_profile=validate_fleet_profile(getattr(args, "fleet_profile", "b737")))
     directory.mkdir()
     env = NativeWorkers(args.seeds, cfg, directory, device, seed_stride=1)
     try:
@@ -359,6 +366,7 @@ def compare(args):
         "parallel_pairs": parallel_pairs,
         "airspace_half_km": airspace_half_km,
         "timed_departures": getattr(args, "timed_departures", False),
+        "fleet_profile": validate_fleet_profile(getattr(args, "fleet_profile", "b737")),
         "graph_statistics": getattr(args, "graph_statistics", False),
         "yaw_recovery_protocol": ({"max_goal_heading_error_deg": 2, "consecutive_control_ticks": 3}
                                   if getattr(args, "track_yaw_recovery", False) else None),
@@ -413,6 +421,12 @@ def build_parser():
                         help="Airspace half-width in km (e.g. 75 compact terminal, 150 standard, 250 wide)")
     parser.add_argument("--timed-departures", action="store_true",
                         help="Release multi-wave aircraft with staggered departure intervals during evaluation")
+    parser.add_argument("--detection-km", type=float, default=None,
+                        help="Override conflict-graph sensing range in km (defaults to checkpoint's trained range)")
+    parser.add_argument("--horizon-seconds", type=float, default=None,
+                        help="Override conflict-graph lookahead horizon in seconds (defaults to checkpoint's trained horizon)")
+    parser.add_argument("--fleet-profile", choices=tuple(FLEET_PROFILES), default="b737",
+                        help="Aircraft type or heterogeneous mixed fleet profile for native BlueSky evaluation")
     parser.add_argument("--control-dt", type=float, default=6.0)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--seed", type=int, default=12001)

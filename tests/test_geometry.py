@@ -3240,6 +3240,181 @@ def test_extended_scenarios_plan_b_multiscale_rollout_and_benchmark_matrix(tmp_p
             assert torch.isfinite(graph[0]).all() and torch.isfinite(reward).all()
 
 
+def test_v4_architecture_parity_warmstart_and_exact_mirror_equivariance():
+    from dataclasses import fields
+    from models.graphformer import (
+        HORIZONTAL_CONTEXT_DIM, HORIZONTAL_ODD_DIM, SPATIAL_BIAS_DIM,
+        Actor, horizontal_speed_context, mirror_observations, pairwise_spatial_features,
+    )
+
+    torch.manual_seed(2026)
+    B, N = 4, 8
+    nodes = torch.randn(B, N, 24) * 0.5
+    nodes[..., 6] = nodes[..., 6].clamp(-1.0, 1.0)
+    nodes[..., 10:12] = nodes[..., 10:12].abs()
+    edges = torch.randn(B, N, N, 18) * 0.5
+    edges[..., 6:8] = edges[..., 6:8].abs()
+    edges[..., 9:11] = edges[..., 9:11].sigmoid()
+    edges[..., 11:13] = (edges[..., 11:13] > 0).float()
+    adj = torch.rand(B, N, N) > 0.55
+    adj = (adj | adj.transpose(-1, -2)) & ~torch.eye(N, dtype=torch.bool).unsqueeze(0)
+    active = torch.ones(B, N, dtype=torch.bool)
+    active[0, -1] = False
+
+    # 1. Parity check on horizontal_speed_context & pairwise_spatial_features
+    m_nodes, m_edges = mirror_observations(nodes, edges)
+    hctx = horizontal_speed_context(nodes, edges, adj, active)
+    hctx_m = horizontal_speed_context(m_nodes, m_edges, adj, active)
+    assert hctx.shape == (B, N, HORIZONTAL_CONTEXT_DIM)
+    torch.testing.assert_close(hctx_m[..., :HORIZONTAL_ODD_DIM], -hctx[..., :HORIZONTAL_ODD_DIM], atol=1e-6, rtol=0)
+    torch.testing.assert_close(hctx_m[..., HORIZONTAL_ODD_DIM:], hctx[..., HORIZONTAL_ODD_DIM:], atol=1e-6, rtol=0)
+    assert (hctx[0, -1] == 0).all()
+
+    sfeat = pairwise_spatial_features(edges, adj, active)
+    sfeat_m = pairwise_spatial_features(m_edges, adj, active)
+    assert sfeat.shape == (B, N, N, SPATIAL_BIAS_DIM)
+    torch.testing.assert_close(sfeat_m, sfeat, atol=1e-6, rtol=0)
+    # Strict zero leakage outside observed conflict graph adjacency
+    assert (sfeat[~adj] == 0).all()
+
+    # 2. Warm-start v3 -> v4 preserves policy at step 0 and achieves exact 0.0 mirror equivariance
+    v3_arch = dict(decoupled_altitude=True, vertical_context=True, global_context=True, policy_refinement=True)
+    v4_arch = dict(v3_arch, horizontal_context=True, spatial_global_context=True,
+                   mode_conditioned_heads=True, encoder_layers=4)
+    v3_actor = Actor(width=32, equivariant_actor=True, **v3_arch).eval()
+    learner = TD3(device="cpu", width=32, actor_state=v3_actor.state_dict(),
+                  equivariant_actor=True, actor_architecture=v4_arch)
+    v4_actor = learner.actor.eval()
+    assert v4_actor.architecture_config == v4_arch
+
+    with torch.no_grad():
+        p_v3 = v3_actor(nodes, edges, adj, active)
+        p_v4 = v4_actor(nodes, edges, adj, active)
+        torch.testing.assert_close(p_v4.logits, p_v3.logits, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(p_v4.speed, p_v3.speed, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(p_v4.altitude, p_v3.altitude, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(p_v4.heading, p_v3.heading, atol=1e-5, rtol=1e-5)
+
+        # Exact 0.0 IEEE-754 mirror equivariance across all Policy fields
+        p_orig = v4_actor(nodes, edges, adj, active)
+        p_mir = v4_actor(m_nodes, m_edges, adj, active)
+        odd_fields = {"heading", "dual", "altitude_dual"}
+        for f in fields(p_orig):
+            a, b = getattr(p_orig, f.name), getattr(p_mir, f.name)
+            diff = (a + b) if f.name in odd_fields else (a - b)
+            assert float(diff.abs().max()) == 0.0, f"Mirror error in v4 {f.name}: {diff.abs().max()}"
+
+    # 3. Verify gradients flow into all new v4 residual modules (2 steps covers cascaded zero-init global_out -> spatial_bias)
+    v4_actor.train()
+    opt = torch.optim.SGD(v4_actor.parameters(), lr=1e-2)
+    for _ in range(2):
+        opt.zero_grad()
+        pol = v4_actor(nodes, edges, adj, active)
+        loss = (pol.logits.square().mean() + pol.speed.square().mean()
+                + pol.altitude.square().mean() + pol.heading.square().mean()
+                + pol.dual.square().mean())
+        loss.backward()
+        if _ == 0:
+            opt.step()
+    for name in ("encoder.embed_horizontal.2.weight", "encoder.layers.0.spatial_bias.2.weight",
+                 "encoder.layers.3.output.weight", "encoder.layers.3.ff_out.weight",
+                 "router_branch.3.weight", "speed_branch.3.weight",
+                 "altitude_branch.3.weight", "heading_branch.3.weight"):
+        param = dict(v4_actor.named_parameters())[name]
+        assert param.grad is not None and param.grad.abs().sum().item() > 0.0, f"Zero grad on {name}"
+
+
+def test_heterogeneous_fleet_sensing_horizon_and_complex_airspace(tmp_path):
+    import importlib.util
+    import math
+    from envs.bluesky_fleet import (
+        FLEET_PROFILES, fleet_icaos, fleet_kinematics_tensors, is_legacy_fleet,
+        sample_fleet_cas_kts, sample_fleet_indices,
+    )
+    from envs.bluesky_graph import METRES_PER_DEGREE, ObservationProfile, SCALE
+    from envs.bluesky_traffic import sample_routes
+    from eval.bluesky_pair import build_parser as pair_parser
+    from eval.multiscale_benchmark import DEFAULT_SAFETY, build_matrix
+
+    # 1. ObservationProfile backwards compatibility (5 keys) + custom horizon_seconds (6 keys)
+    legacy_prof = ObservationProfile(**{"detection_metres": 35000.0, "geodesic_navigation": False,
+                                        "cross_track_observation": True, "far_conflict_observation": False,
+                                        "selected_altitude_observation": True})
+    assert legacy_prof.horizon_seconds == SCALE.horizon
+    assert "horizon_seconds" not in legacy_prof.checkpoint_dict()
+    long_prof = ObservationProfile(detection_metres=55000.0, horizon_seconds=180.0)
+    assert long_prof.to_scale().horizon == 180.0
+    assert long_prof.checkpoint_dict()["horizon_seconds"] == 180.0
+
+    # 2. Fleet profiles & kinematics sanity
+    assert is_legacy_fleet("b737") and not is_legacy_fleet("mixed_full")
+    rng = torch.Generator().manual_seed(123)
+    idx = sample_fleet_indices("mixed_full", 8, 20, rng, "cpu")
+    cas = sample_fleet_cas_kts("mixed_full", idx, rng)
+    assert cas.min().item() >= 192.0 and cas.max().item() <= 288.0
+    assert (cas.max() - cas.min()).item() > 50.0  # Real widebody vs turboprop speed spread!
+    icaos = set(fleet_icaos("mixed_full", idx[0].tolist()))
+    assert icaos.issubset(set(FLEET_PROFILES["mixed_full"]))
+    kin = fleet_kinematics_tensors("mixed_full", idx)
+    assert kin["vs_def_mps"].shape == (8, 20)
+    assert kin["vs_def_mps"].max().item() > kin["vs_def_mps"].min().item()
+
+    # 3. Complex airspace zero spawn collisions + complex_mixture category coverage
+    lat0, lon0 = 52.0, 4.5
+    mlon = METRES_PER_DEGREE * math.cos(math.radians(lat0))
+    for half_km in (75.0, 150.0, 250.0):
+        for ac in (12, 24, 30):
+            for timed in (False, True):
+                r = sample_routes("complex_airspace", 4, ac, lat0, lon0, half_km,
+                                  torch.Generator().manual_seed(17), "cpu", timed_departures=timed)
+                spawn_now = r.active & (r.departure_seconds == 0)
+                x, y = (r.longitude - lon0) * mlon, (r.latitude - lat0) * METRES_PER_DEGREE
+                pos = torch.stack((x, y), dim=-1)
+                d_h = torch.linalg.vector_norm(pos.unsqueeze(-2) - pos.unsqueeze(-3), dim=-1)
+                d_v = (r.altitude_ft.unsqueeze(-1) - r.altitude_ft.unsqueeze(-2)).abs()
+                pairs = spawn_now.unsqueeze(-1) & spawn_now.unsqueeze(-2) & ~torch.eye(ac, dtype=torch.bool).unsqueeze(0)
+                assert not (pairs & (d_h < 5000.0) & (d_v < 299.9)).any()
+
+    cmix = sample_routes("complex_mixture", 64, 20, lat0, lon0, 150.0,
+                         torch.Generator().manual_seed(9), "cpu", timed_departures=True)
+    assert set(cmix.category.tolist()) == {0, 1, 2}
+
+    # 4. Complex & full benchmark matrices parse cleanly (including Dimensions F, G, H)
+    complex_cells = build_matrix("complex")
+    assert len(complex_cells) == 7
+    for cell in build_matrix("full"):
+        argv = [
+            "--baseline", str(tmp_path / "b.pt"), "--output", str(tmp_path / cell.name),
+            "--family", *cell.families, "--aircraft", str(cell.aircraft),
+            "--airspace-half-km", str(cell.airspace_half_km),
+            "--max-steps", str(cell.max_steps), "--seed", str(cell.seed), "--seeds", str(cell.seeds),
+            "--parallel-pairs", "4", *DEFAULT_SAFETY, *cell.extra_args,
+        ]
+        if cell.timed_departures:
+            argv.append("--timed-departures")
+        parsed = pair_parser().parse_args(argv)
+        assert parsed.aircraft == cell.aircraft
+
+    # 5. Plan B heterogeneous fleet + long-range sensing rollout
+    if importlib.util.find_spec("bluesky.rl_gpu") is None:
+        pytest.skip("bluesky.rl_gpu not available in PYTHONPATH")
+    from bluesky.rl_gpu import TorchVecEnvConfig
+    from envs.bluesky_plan_b import GeoTorchBlueSky
+
+    cfg = TorchVecEnvConfig(num_envs=4, max_aircraft=16, sim_dt=0.5, control_dt=6.0, max_steps=30,
+                            airspace_half_km=150.0, device="cpu", seed=101)
+    env = GeoTorchBlueSky(cfg, family="complex_mixture", timed_departures=True,
+                          detection_metres=55000.0, horizon_seconds=160.0, fleet_profile="mixed_full",
+                          cross_track_observation=True, selected_altitude_observation=True)
+    graph = env.reset()
+    assert env.kinematics is not None
+    assert torch.isfinite(graph[0]).all() and torch.isfinite(graph[1]).all()
+    for _ in range(4):
+        graph, reward, done, info = env.step(torch.zeros(4, 16, 3))
+        assert torch.isfinite(graph[0]).all() and torch.isfinite(reward).all()
+
+
+
 
 
 
