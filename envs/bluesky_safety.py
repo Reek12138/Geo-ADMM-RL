@@ -224,29 +224,37 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     in_conflict = watch & (dist < radius)
     nominal_conflict = in_conflict[:, 1]  # index 1 is heading=0.0
     imm_h = float(imminent_horizon)
-    imminent = in_conflict & (t_cpa <= imm_h)
+    # Adaptive density-horizon (S5.3): for single-pair conflicts (<=1) wait until imminent (<=imm_h) to avoid
+    # premature far-range detours/corridor exits; for multi-aircraft jams (>=2 simultaneous unresolved conflicts),
+    # engage across the full lookahead horizon so 24-30 ac crossings have time to fan apart laterally!
+    nom_cnt = nominal_conflict.sum(dim=-1)  # [B, N]
+    eff_h = torch.where(nom_cnt >= 2, float(SCALE.horizon), imm_h)  # [B, N]
+    imminent = in_conflict & (t_cpa <= eff_h[:, None, :, None])
     has_imminent = imminent[:, 1].any(dim=-1)  # [B, N]
 
     creates_new_any = (in_conflict & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
     creates_new_imm = (imminent & ~nominal_conflict.unsqueeze(1)).any(dim=-1)  # [B, 3, N]
-    # Under an imminent (<= imm_h) unresolved collision, allow escaping even if it glances a far (> imm_h) aircraft,
-    # while strictly forbidding creating any new imminent conflict; otherwise preserve full-horizon safety.
-    creates_new = torch.where(has_imminent.unsqueeze(1), creates_new_imm, creates_new_any)
+    # Under a true short-range (<= imm_h) unresolved collision, allow escaping even if it glances a far (> imm_h) aircraft,
+    # while strictly forbidding creating any new short-range conflict; otherwise preserve full-horizon safety.
+    short_imm = in_conflict & (t_cpa <= imm_h)
+    has_short_imm = short_imm[:, 1].any(dim=-1)
+    creates_new_short = (short_imm & ~nominal_conflict.unsqueeze(1)).any(dim=-1)
+    creates_new = torch.where(has_short_imm.unsqueeze(1), creates_new_short, creates_new_any)
     eligible = ~creates_new
     eligible[:, 1, :] = True  # heading=0 is always eligible fallback
 
-    imm_cnt = imminent.sum(dim=-1)  # [B, 3, N]
+    imm_cnt = short_imm.sum(dim=-1)  # [B, 3, N]
     conflict_count = in_conflict.sum(dim=-1)  # [B, 3, N]
     imm_min_dist = dist.masked_fill(~(watch & (t_cpa <= imm_h)), float("inf")).amin(dim=-1)  # [B, 3, N]
     min_dist = dist.masked_fill(~watch, float("inf")).amin(dim=-1)  # [B, 3, N]
 
-    # Lexicographically prioritize imminent (<= imm_h) conflicts when present, then total conflicts, then CPA distance.
-    primary_cnt = torch.where(has_imminent.unsqueeze(1), imm_cnt, conflict_count)
+    # Lexicographically prioritize short-range imminent conflicts when present, then total conflicts, then CPA distance.
+    primary_cnt = torch.where(has_short_imm.unsqueeze(1), imm_cnt, conflict_count)
     masked_p = primary_cnt.masked_fill(~eligible, aircraft + 1)
     best_p = masked_p.amin(dim=1, keepdim=True)
     ok = eligible & (primary_cnt == best_p)
 
-    still_imm = has_imminent.unsqueeze(1) & (best_p > 0)
+    still_imm = has_short_imm.unsqueeze(1) & (best_p > 0)
     masked_c = conflict_count.masked_fill(~ok, aircraft + 1)
     best_c = masked_c.amin(dim=1, keepdim=True)
     ok = torch.where(still_imm, ok, ok & (conflict_count == best_c))

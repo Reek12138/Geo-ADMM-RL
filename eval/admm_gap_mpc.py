@@ -235,9 +235,9 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     masked_pen = penetration.masked_fill(~permitted, float("inf"))
     permitted &= (penetration <= masked_pen.amin(dim=1, keepdim=True) + 1e-4)
     if h_pen is not None:
-        # Strict lexicographic tier-4: ONLY when an imminent (<= imminent_horizon) raw contact remains unresolved,
-        # break vertical-shortfall ties by reducing horizontal CPA penetration (zero interference on far conflicts!).
-        still_raw = (min_raw > 0) & has_imm_raw
+        # Adaptive density-horizon tier-4 (S5.3): engage horizontal CPA progress when an imminent (<= imminent_horizon)
+        # raw contact remains unresolved OR when a multi-aircraft jam (>=2 raw contacts) remains unresolved!
+        still_raw = (min_raw > 0) & (has_imm_raw | (hold_raw >= 2))
         masked_hpen = h_pen.masked_fill(~permitted, float("inf"))
         best_hpen = masked_hpen.amin(dim=1, keepdim=True)
         h_permitted = permitted & (h_pen <= best_hpen + 1e-4)

@@ -441,7 +441,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     lnav_blocked = graph[0][..., 8] > 0.5
                     if lnav_max_overlap > 0:
                         lnav_blocked = lnav_blocked & (converging_neighbor_degree(graph) <= lnav_max_overlap)
-                    hdg_escaped = graph[3] & ~distill_ok & ~lnav_blocked & (escaped[..., 2].abs() > 0.5)
+                    near_wall = graph[0][..., CROSS_TRACK_NODE_FEATURE].abs() > 0.65
+                    hdg_escaped = graph[3] & ~distill_ok & ~lnav_blocked & ~near_wall & (escaped[..., 2].abs() > 0.5)
                     if hdg_escaped.any():
                         pure_hdg = torch.zeros_like(teacher)
                         pure_hdg[..., 2] = escaped[..., 2]
@@ -478,7 +479,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     horizontal_progress=distill_heading_escape, imminent_horizon=120.0,
                 )
                 if distill_heading_escape:
-                    gap_hdg_escaped = distill_in_conflict & ~distill_gap_feasible & (teacher[..., 2].abs() > 0.5)
+                    near_wall = graph[0][..., CROSS_TRACK_NODE_FEATURE].abs() > 0.65
+                    gap_hdg_escaped = distill_in_conflict & ~distill_gap_feasible & ~near_wall & (teacher[..., 2].abs() > 0.5)
                     distill_gap_feasible = distill_gap_feasible | gap_hdg_escaped
             else:
                 teacher = executed
