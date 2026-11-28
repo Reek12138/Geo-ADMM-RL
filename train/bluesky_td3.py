@@ -746,6 +746,12 @@ def train(args, *, monitor=None):
         raise ValueError("Gap-tick MPC distillation requires periodic ADMM, MPC gap policy, and positive projection weight")
     if getattr(args, "distill_act_only", False) and getattr(args, "hold_act_balanced_projection", False):
         raise ValueError("--distill-act-only cannot be combined with --hold-act-balanced-projection")
+    proj_hold_frac = getattr(args, "projection_hold_fraction", None)
+    if proj_hold_frac is not None:
+        if not isfinite(proj_hold_frac) or not 0.0 <= proj_hold_frac <= 1.0:
+            raise ValueError("--projection-hold-fraction must be in [0, 1]")
+        if getattr(args, "distill_act_only", False) or getattr(args, "hold_act_balanced_projection", False):
+            raise ValueError("--projection-hold-fraction replaces --distill-act-only and --hold-act-balanced-projection")
     if getattr(args, "window_terminal_events", False) and not (args.multi_step_return and args.return_window >= 2):
         raise ValueError("Window terminal event aggregation requires multi-step returns")
     intervention_penalty = getattr(args, "intervention_penalty", 0.05)
@@ -951,6 +957,7 @@ def train(args, *, monitor=None):
                   actor_risk_vertical_margin=getattr(args, "actor_risk_vertical_margin", 0.0),
                   balanced_projection_loss=getattr(args, "balanced_projection_loss", False),
                   hold_act_balanced_projection=getattr(args, "hold_act_balanced_projection", False),
+                  projection_hold_fraction=proj_hold_frac,
                   navigation_weight=args.navigation_weight, projection_weight=args.projection_weight,
                   projection_weight_final=proj_final, projection_decay_updates=proj_decay,
                   anchor_state=anchor["actor"] if anchor else None, anchor_weight=args.anchor_weight,
@@ -1194,6 +1201,8 @@ def build_parser():
                         help="Macro-average projection classification and regression losses equally across present action modes")
     parser.add_argument("--hold-act-balanced-projection", action="store_true",
                         help="Weight HOLD vs non-HOLD (ACT) routing losses equally 50/50 without amplifying rare HDG outliers inside ACT")
+    parser.add_argument("--projection-hold-fraction", type=float, default=None,
+                        help="Explicit HOLD vs ACT routing loss balance in [0, 1] (0=act-only, 0.5=50/50 balanced, 0.15-0.25=equilibrium thermostat)")
     parser.add_argument("--intervention-penalty", type=float, default=0.05,
                         help="Reward penalty multiplier for speed/altitude safety overrides (heading capped at 0.05)")
     parser.add_argument("--critic-huber-beta", type=float, default=1.0,

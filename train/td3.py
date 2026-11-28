@@ -538,7 +538,8 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
     return loss
 
 
-def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_balanced=False, sample_weight=None):
+def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_balanced=False,
+                     hold_fraction=None, sample_weight=None):
     magnitude = teacher.abs() * teacher.new_tensor([1.0, 3.0, 1.0])
     axis = magnitude.argmax(dim=-1, keepdim=True)
     choice = torch.where(magnitude.amax(dim=-1) > 0.01, axis.squeeze(-1) + 1, 0)
@@ -556,6 +557,22 @@ def _projection_loss(policy, teacher, teacher_mask, *, balanced=False, hold_act_
             sign_target = (target > 0).to(dir_margin.dtype)
             sign_bce = F.binary_cross_entropy_with_logits(dir_margin, sign_target, reduction="none")
             alt_sign_loss = 0.5 * _weighted_mean(sign_bce, alt_sign_mask, sample_weight)
+    if hold_fraction is not None:
+        hold_mask = teacher_mask & (choice == 0)
+        act_mask = teacher_mask & (choice > 0)
+        hf = float(hold_fraction)
+        if hf <= 0.0:
+            route_loss = _weighted_mean(route, act_mask, sample_weight)
+        elif hold_mask.any() and act_mask.any():
+            route_loss = (
+                hf * _weighted_mean(route, hold_mask, sample_weight)
+                + (1.0 - hf) * _weighted_mean(route, act_mask, sample_weight)
+            )
+        elif act_mask.any():
+            route_loss = (1.0 - hf) * _weighted_mean(route, act_mask, sample_weight)
+        else:
+            route_loss = hf * _weighted_mean(route, hold_mask, sample_weight)
+        return route_loss + _weighted_mean(deviation, act_mask, sample_weight) + alt_sign_loss
     if hold_act_balanced:
         hold_mask = teacher_mask & (choice == 0)
         act_mask = teacher_mask & (choice > 0)
@@ -692,6 +709,7 @@ class TD3:
                  lnav_heading_max_overlap_degree=0,
                  saturated_projection_scale=1.0, saturated_mode_floor_weight=0.0,
                  balanced_projection_loss=False, hold_act_balanced_projection=False,
+                 projection_hold_fraction=None,
                  projection_weight_final=None, projection_decay_updates=0,
                  actor_q_weight_final=None, actor_q_ramp_updates=0,
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
@@ -752,6 +770,7 @@ class TD3:
         self.actor_risk_vertical_margin = float(actor_risk_vertical_margin)
         self.balanced_projection_loss = bool(balanced_projection_loss)
         self.hold_act_balanced_projection = bool(hold_act_balanced_projection)
+        self.projection_hold_fraction = None if projection_hold_fraction is None else float(projection_hold_fraction)
         self.teacher_data = teacher_data
         self.teacher_weight = teacher_weight
         self.rollout_router_temperature = rollout_router_temperature
@@ -987,6 +1006,7 @@ class TD3:
                         policy, batch.teacher, batch.teacher_mask,
                         balanced=self.balanced_projection_loss,
                         hold_act_balanced=self.hold_act_balanced_projection,
+                        hold_fraction=self.projection_hold_fraction,
                         sample_weight=proj_sample_weight,
                     )
                 if saturated is not None and self.saturated_mode_floor_weight > 0.0 and saturated.any():

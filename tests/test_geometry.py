@@ -3450,6 +3450,33 @@ def test_equivariant_anchor_and_distill_act_only(tmp_path):
     with pytest.raises(ValueError, match="distill-act-only"):
         train(bad)
 
+    from types import SimpleNamespace
+    from train.td3 import _projection_loss
+
+    logits = torch.tensor([[[2.0, 0.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0]]])
+    policy = SimpleNamespace(
+        logits=logits,
+        speed=torch.zeros(1, 2, 1),
+        altitude=torch.tensor([[0.0, 0.5]]),
+        heading=torch.zeros(1, 2),
+    )
+    teacher = torch.tensor([[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
+    tmask = torch.tensor([[True, True]])
+    l_bal = _projection_loss(policy, teacher, tmask, hold_act_balanced=True)
+    l_half = _projection_loss(policy, teacher, tmask, hold_fraction=0.5)
+    l_20 = _projection_loss(policy, teacher, tmask, hold_fraction=0.2)
+    l_zero = _projection_loss(policy, teacher, tmask, hold_fraction=0.0)
+    torch.testing.assert_close(l_bal, l_half)
+    assert torch.isfinite(l_20) and torch.isfinite(l_zero)
+    p_args = parser.parse_args(["--plan", "b", "--output", str(tmp_path / "hf"), "--projection-hold-fraction", "0.2"])
+    assert p_args.projection_hold_fraction == pytest.approx(0.2)
+    bad_hf = parser.parse_args([
+        "--plan", "b", "--output", str(tmp_path / "badhf"),
+        "--projection-hold-fraction", "0.2", "--distill-act-only",
+    ])
+    with pytest.raises(ValueError, match="projection-hold-fraction"):
+        train(bad_hf)
+
 
 
 
