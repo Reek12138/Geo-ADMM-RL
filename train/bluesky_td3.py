@@ -479,6 +479,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     horizontal_progress=distill_heading_escape, imminent_horizon=120.0,
                     nodes=graph[0] if distill_heading_escape else None,
                 )
+                gap_hdg_escaped = torch.zeros_like(graph[-1])
                 if distill_heading_escape:
                     near_wall = graph[0][..., CROSS_TRACK_NODE_FEATURE].abs() > 0.65
                     gap_hdg_escaped = distill_in_conflict & ~distill_gap_feasible & ~near_wall & (teacher[..., 2].abs() > 0.5)
@@ -487,6 +488,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 teacher = executed
                 distill_in_conflict = in_conflict
                 distill_gap_feasible = gap_feasible
+                gap_hdg_escaped = torch.zeros_like(graph[-1])
         step_raw = None
         if unprotected is not None:
             step_raw = unprotected
@@ -531,7 +533,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         elif distill_gap_mpc and args.admm_k and gap_policy == "mpc":
             teacher_correction = ((teacher - action[..., 4:]).square().sum(dim=-1)
                                   if (distill_unprotected_projection or equivariant_distill_teacher) else correction)
-            lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05)
+            lnav_heading_turn = (graph[0][..., 8] > 0.5) & (teacher[..., 2].abs() > 0.05) & ~gap_hdg_escaped
             if lnav_max_overlap > 0:
                 lnav_heading_turn = lnav_heading_turn & (converging_neighbor_degree(graph) <= lnav_max_overlap)
             learned_projection = (graph[-1] & distill_in_conflict & distill_gap_feasible & ~lnav_heading_turn
@@ -990,6 +992,7 @@ def train(args, *, monitor=None):
                   maneuver_lr_scale=getattr(args, "maneuver_lr_scale", 1.0),
                   raw_collision_critic=getattr(args, "raw_collision_critic", False),
                   corridor_barrier_weight=getattr(args, "corridor_barrier_weight", 0.0),
+                  safe_hold_weight=getattr(args, "safe_hold_weight", 0.0),
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1169,6 +1172,8 @@ def build_parser():
                         help="Penalize lateral route deviation of conflict-free yaw aircraft beyond 3 km")
     parser.add_argument("--corridor-barrier-weight", type=float, default=0.0,
                         help="Smooth mirror-even actor lookahead barrier preventing heading turns toward the 20 km corridor wall")
+    parser.add_argument("--safe-hold-weight", type=float, default=0.0,
+                        help="Mirror-even mode-0 HOLD regularizer strictly for conflict-free on-route inner-corridor aircraft")
     parser.add_argument("--control-dt", type=float, default=6.0)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--decisions", type=int, default=100)

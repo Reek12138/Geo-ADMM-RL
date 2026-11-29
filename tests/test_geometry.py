@@ -3893,6 +3893,29 @@ def test_s61_colinear_inward_tiebreak_and_safe_lnav_recovery():
     assert float(s61_rec[0, 0]) == 1.0 and float(s61_rec_m[0, 0]) == -1.0
     assert float(s61_rec[0, 1]) == 0.0
 
+    # 3. --safe-hold-weight CLI flag and mirror-even safe-idle HOLD loss
+    from train.bluesky_td3 import build_parser as train_parser
+    from train.td3 import Rollout, TD3
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", "/tmp/v61-test", "--safe-hold-weight", "0.12",
+    ])
+    assert targs.safe_hold_weight == 0.12
+    learner = TD3("cpu", width=32, equivariant_actor=True, safe_hold_weight=0.12, critic_warmup_updates=0)
+    n_idle = torch.zeros(2, 2, 24)
+    n_idle[..., 6] = 1.0
+    n_idle[..., 8] = 1.0  # LNAV on-route, ct=0, no conflicts
+    g = (n_idle, torch.zeros(2, 2, 2, 18), torch.zeros(2, 2, 2, dtype=torch.bool), torch.ones(2, 2, dtype=torch.bool))
+    a_act = torch.zeros(2, 2, 7); a_act[..., 0] = 1.0
+    p0 = torch.zeros(2, 2, 3); d0 = torch.zeros(2, 2, 2); d0[..., 1] = 1.0
+    sc0 = torch.full((2, 2), 185.0)
+    ph = (p0, d0, sc0, torch.zeros_like(sc0), sc0, sc0, torch.zeros_like(sc0))
+    rb = Rollout(g, a_act, torch.zeros(2, 2), g, torch.zeros(2, 2, dtype=torch.bool),
+                 torch.zeros(2, 2, 3), torch.zeros(2, 2, dtype=torch.bool), ph,
+                 torch.zeros(2, dtype=torch.long), torch.zeros(2, dtype=torch.long), next_physical=ph)
+    c1, _ = learner.update(rb)
+    c2, a2 = learner.update(rb)
+    assert torch.isfinite(c1) and torch.isfinite(c2) and a2 is not None and torch.isfinite(a2)
+
 
 
 

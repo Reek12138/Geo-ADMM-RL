@@ -720,7 +720,7 @@ class TD3:
                  actor_risk_horizontal_margin=0.0, actor_risk_topk=3, actor_risk_heading_scale=1.0,
                  actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
                  critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False,
-                 corridor_barrier_weight=0.0):
+                 corridor_barrier_weight=0.0, safe_hold_weight=0.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -819,6 +819,7 @@ class TD3:
         self.saturated_mode_floor_weight = float(saturated_mode_floor_weight)
         self.critic_short_scale_weight = float(critic_short_scale_weight)
         self.corridor_barrier_weight = float(corridor_barrier_weight)
+        self.safe_hold_weight = float(safe_hold_weight)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -1054,6 +1055,15 @@ class TD3:
                     b1 = (F.softplus((pred_ct1.abs() - 0.74) * 12.0) / 12.0).square()
                     b3 = (F.softplus((pred_ct3.abs() - 0.84) * 12.0) / 12.0).square()
                     actor_loss = actor_loss + self.corridor_barrier_weight * _active_mean(b1 + 0.5 * b3, active)
+                if self.safe_hold_weight > 0.0:
+                    node_s = batch.graph[0]
+                    safe_idle = (
+                        active & ~batch.graph[2].any(dim=-1) & (node_s[..., 8] > 0.5)
+                        & (node_s[..., CROSS_TRACK_NODE_FEATURE].abs() < 0.35)
+                    )
+                    if safe_idle.any():
+                        hold_ce = -F.log_softmax(policy.logits, dim=-1)[..., 0]
+                        actor_loss = actor_loss + self.safe_hold_weight * _active_mean(hold_ce, safe_idle)
                 proj_w = self.current_projection_weight
                 if proj_w > 0.0:
                     proj_sample_weight = None

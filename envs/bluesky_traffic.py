@@ -282,7 +282,7 @@ def sample_routes(family, envs, aircraft, center_lat, center_lon, half_km, rng, 
             envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
             timed_departures=timed_departures, correlated_yaw=correlated_yaw,
             training_yaw_degrees=training_yaw_degrees,
-            base_fraction=0.55, pool=_UNIVERSAL_COMPLEX_POOL,
+            base_fraction=0.65, pool=_UNIVERSAL_COMPLEX_POOL,
         )
     if correlated_yaw and family != "full_mixture":
         raise ValueError("Correlated yaw is enabled only for the full training mixture")
