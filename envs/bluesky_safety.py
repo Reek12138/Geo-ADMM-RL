@@ -197,8 +197,8 @@ def coordination_loss(action, physical, adjacency, active, consensus, iterations
     return loss
 
 
-def _outward_wall_risk(nodes, candidate_headings, *, horizon_s=45.0, wall_threshold=0.85):
-    """Return mirror-equivariant mask of heading candidates projected to push an aircraft past the corridor wall."""
+def _predicted_cross_track(nodes, candidate_headings, *, horizon_s=45.0):
+    """Return mirror-ODD predicted normalized cross-track for candidate headings and hold."""
     ct = nodes[..., CROSS_TRACK_NODE_FEATURE]  # [B, N], +/-1.0 = +/-20 km corridor wall (mirror-ODD)
     heading_error = torch.atan2(nodes[..., 5], nodes[..., 6])  # mirror-ODD
     speed_mps = nodes[..., 0].clamp(0.4, 1.3) * 220.0  # mirror-EVEN
@@ -206,10 +206,17 @@ def _outward_wall_risk(nodes, candidate_headings, *, horizon_s=45.0, wall_thresh
     pred_ct_0 = ct + scale * (-heading_error).sin()  # [B, N]
     alpha = -heading_error.unsqueeze(1) + candidate_headings * radians(5.0)  # [B, C, N]
     pred_ct = ct.unsqueeze(1) + scale.unsqueeze(1) * alpha.sin()  # [B, C, N]
+    return pred_ct, pred_ct_0
+
+
+def _outward_wall_risk(nodes, candidate_headings, *, horizon_s=45.0, wall_threshold=0.85):
+    """Return mirror-equivariant mask of heading candidates projected to push an aircraft past the corridor wall."""
+    pred_ct, pred_ct_0 = _predicted_cross_track(nodes, candidate_headings, horizon_s=horizon_s)
     return (pred_ct.abs() > float(wall_threshold)) & (pred_ct.abs() > pred_ct_0.unsqueeze(1).abs() + 0.005)
 
 
-def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, imminent_horizon=65.0, nodes=None):
+def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, imminent_horizon=65.0, nodes=None,
+                               proposal_heading=None):
     """Tier-3 symmetric horizontal heading escape ONLY for aircraft with imminent unresolved conflicts."""
     need = active & ~aircraft_feasible
     if not need.any():
@@ -278,10 +285,25 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     l_d = dist_metric[:, 0].masked_fill(~l_ok, -float("inf"))
     z_d = dist_metric[:, 1].masked_fill(~z_ok, -float("inf"))
     r_d = dist_metric[:, 2].masked_fill(~r_ok, -float("inf"))
-    # Strict symmetry: when heading=0 ties on count, require >= 50 m CPA improvement; exact left-right ties stay 0.0.
+    # Strict symmetry: when heading=0 ties on count, require >= 50 m CPA improvement; on exact left-right CPA ties
+    # (e.g. colinear corridor_overtake), break ties mirror-equivariantly inward (smaller |pred_ct|) then by actor sign.
     margin = torch.where(z_ok, 50.0, 0.0)
-    turn_left = l_ok & (l_d > z_d + margin) & ((~r_ok) | (l_d > r_d + 1.0))
-    turn_right = r_ok & (r_d > z_d + margin) & ((~l_ok) | (r_d > l_d + 1.0))
+    l_better_z = l_ok & (l_d > z_d + margin)
+    r_better_z = r_ok & (r_d > z_d + margin)
+    turn_left = l_better_z & ((~r_better_z) | (l_d > r_d + 1.0))
+    turn_right = r_better_z & ((~l_better_z) | (r_d > l_d + 1.0))
+    lr_tie = l_better_z & r_better_z & ((l_d - r_d).abs() <= 1.0)
+    if nodes is not None:
+        pred_ct, _ = _predicted_cross_track(nodes, expanded_controls[..., 2])
+        l_ct, r_ct = pred_ct[:, 0].abs(), pred_ct[:, 2].abs()
+        inward_left = lr_tie & (l_ct < r_ct - 1e-4)
+        inward_right = lr_tie & (r_ct < l_ct - 1e-4)
+        turn_left = turn_left | inward_left
+        turn_right = turn_right | inward_right
+        lr_tie = lr_tie & ~inward_left & ~inward_right
+    if proposal_heading is not None:
+        turn_left = turn_left | (lr_tie & (proposal_heading < -1e-4))
+        turn_right = turn_right | (lr_tie & (proposal_heading > 1e-4))
     chosen_hdg = torch.where(turn_left, -1.0, torch.where(turn_right, 1.0, controls[..., 2]))
     # Only override aircraft that actually need escape AND have an imminent (<= imm_h) unresolved conflict
     # (prevents premature far-range lateral detours that cause corridor exits or disrupt vertical synchronization).
@@ -339,7 +361,9 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
         feasible = feasible | layer_feasible
         aircraft_feasible = aircraft_feasible | aircraft_layer_feasible
     if infeasible_heading_escape:
-        controls = _infeasible_heading_escape(state, controls, active, aircraft_feasible, nodes=nodes)
+        controls = _infeasible_heading_escape(
+            state, controls, active, aircraft_feasible, nodes=nodes, proposal_heading=action[..., 2],
+        )
     out = controls.masked_fill(~active.unsqueeze(-1), 0.0)
     if return_aircraft_feasible:
         return out, feasible, aircraft_feasible

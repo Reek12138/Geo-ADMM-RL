@@ -3834,6 +3834,66 @@ def test_v6_corridor_guard_barrier_and_universal_curriculum(tmp_path):
     assert torch.isfinite(c1) and torch.isfinite(c2) and a2 is not None and torch.isfinite(a2)
 
 
+def test_s61_colinear_inward_tiebreak_and_safe_lnav_recovery():
+    from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE
+    from envs.bluesky_safety import PhysicalState, _infeasible_heading_escape
+    from eval.admm_gap_mpc import corridor_recovery_heading, plan_gap_maneuver
+    from models.graphformer import mirror_observations
+
+    # 1. Colinear overtake/head-on vertically saturated conflict: exact CPA tie between left & right.
+    pos = torch.tensor([[
+        [0.0, 0.0, 152.4],
+        [0.0, 5000.0, 152.4],
+        [0.0, 5000.0, 304.8],
+        [0.0, 5000.0, 0.0],
+    ]])
+    direction = torch.tensor([[[0.0, 1.0], [0.0, -1.0], [0.0, -1.0], [0.0, -1.0]]])
+    spd = torch.full((1, 4), 185.0)
+    vs = torch.zeros((1, 4))
+    phys = (pos, direction, spd, vs, spd, spd, pos[..., 2].clone())
+    active = torch.ones((1, 4), dtype=torch.bool)
+
+    # Slightly right of centerline (ct = +0.25): S6.1 breaks tie INWARD (left = -1.0); mirrored turns right (+1.0)!
+    nodes = torch.zeros(1, 4, 24)
+    nodes[..., 0] = 0.85
+    nodes[..., 6] = 1.0
+    nodes[0, 0, CROSS_TRACK_NODE_FEATURE] = 0.25
+    mn, _ = mirror_observations(nodes, torch.zeros(1, 4, 4, 18))
+
+    esc = _infeasible_heading_escape(PhysicalState(*phys), torch.zeros((1, 4, 3)), active, torch.zeros((1, 4), dtype=torch.bool), nodes=nodes)
+    esc_m = _infeasible_heading_escape(PhysicalState(*phys), torch.zeros((1, 4, 3)), active, torch.zeros((1, 4), dtype=torch.bool), nodes=mn)
+    assert float(esc[0, 0, 2]) == -1.0 and float(esc_m[0, 0, 2]) == 1.0
+
+    cmd, hc, pc = plan_gap_maneuver(phys, active, torch.zeros((1, 4, 3)), horizontal_progress=True, nodes=nodes)
+    cmd_m, hc_m, pc_m = plan_gap_maneuver(phys, active, torch.zeros((1, 4, 3)), horizontal_progress=True, nodes=mn)
+    assert float(cmd[0, 0, 2]) == -1.0 and float(cmd_m[0, 0, 2]) == 1.0
+    assert int(pc) <= int(hc) and int(pc_m) <= int(hc_m)
+
+    # Exact centerline (ct = 0) with actor proposal preference: breaks by mirror-ODD proposal sign, else HOLD.
+    nodes_zero = nodes.clone()
+    nodes_zero[0, 0, CROSS_TRACK_NODE_FEATURE] = 0.0
+    prop = torch.zeros((1, 4, 3)); prop[0, 0, 2] = 0.2
+    cmd_p, _, _ = plan_gap_maneuver(phys, active, prop, horizontal_progress=True, nodes=nodes_zero)
+    cmd_pm, _, _ = plan_gap_maneuver(phys, active, -prop, horizontal_progress=True, nodes=nodes_zero)
+    assert float(cmd_p[0, 0, 2]) == 1.0 and float(cmd_pm[0, 0, 2]) == -1.0
+    cmd_fp, _, _ = plan_gap_maneuver(phys, active, torch.zeros((1, 4, 3)), horizontal_progress=True, nodes=nodes_zero)
+    assert float(cmd_fp[0, 0, 2]) == 0.0
+
+    # 2. Safe off-course LNAV recovery (recover_off_course=True) vs untouched frozen behavior (recover_off_course=False).
+    off = torch.zeros(1, 2, 24)
+    off[0, 0, 5] = 0.2588  # sin(+15 deg)
+    off[0, 0, 6] = 0.9659  # cos(+15 deg)
+    off[0, 0, CROSS_TRACK_NODE_FEATURE] = 0.20
+    prev_ct = torch.tensor([[0.20, 0.0]])
+    frozen_rec = corridor_recovery_heading(off, prev_ct, 6.0, recover_off_course=False)
+    s61_rec = corridor_recovery_heading(off, prev_ct, 6.0, recover_off_course=True)
+    off_m, _ = mirror_observations(off, torch.zeros(1, 2, 2, 18))
+    s61_rec_m = corridor_recovery_heading(off_m, -prev_ct, 6.0, recover_off_course=True)
+    assert float(frozen_rec[0, 0]) == 0.0
+    assert float(s61_rec[0, 0]) == 1.0 and float(s61_rec_m[0, 0]) == -1.0
+    assert float(s61_rec[0, 1]) == 0.0
+
+
 
 
 

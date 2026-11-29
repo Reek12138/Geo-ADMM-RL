@@ -6,7 +6,9 @@ import torch
 
 from core.conflict_graph import _ball_interval, closest_approach, greedy_colors
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, SCALE
-from envs.bluesky_safety import PhysicalState, _active_pairs, _forecast_command, _outward_wall_risk
+from envs.bluesky_safety import (
+    PhysicalState, _active_pairs, _forecast_command, _outward_wall_risk, _predicted_cross_track,
+)
 from envs.observations import LAYER
 
 _VERTICAL_RATE = 7.62
@@ -96,15 +98,21 @@ def _predicted_clearance(own, own_vs, other, other_vs, active, *, margin=0.0, re
     return raw_shortfall > 1e-4, buf_shortfall > 1e-4, buf_shortfall, h_pen, imm_mask
 
 
-def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
-    """Turn toward the destination when local track predicts a corridor exit."""
+def corridor_recovery_heading(nodes, previous_cross_track, control_dt, *, recover_off_course=False):
+    """Turn toward the destination when local track predicts a corridor exit (or safe off-course recovery in S6)."""
     current = nodes[..., CROSS_TRACK_NODE_FEATURE].abs()
     if previous_cross_track is None:
         return torch.zeros_like(current)
     outward = (current - previous_cross_track.abs()) / control_dt
     projected = current + SCALE.horizon * outward.clamp_min(0.0)
     error = torch.atan2(nodes[..., 5], nodes[..., 6])
-    recover = (nodes[..., 8] <= 0.5) & (outward > 0.0) & (projected >= 1.0) & (error.abs() > radians(2.0))
+    if recover_off_course:
+        recover = (nodes[..., 8] <= 0.5) & (
+            ((outward > 0.0) & (projected >= 0.72) & (error.abs() > radians(2.0)))
+            | (error.abs() > radians(6.0))
+        )
+    else:
+        recover = (nodes[..., 8] <= 0.5) & (outward > 0.0) & (projected >= 1.0) & (error.abs() > radians(2.0))
     return (error / radians(5.0)).clamp(-1.0, 1.0).masked_fill(~recover, 0.0)
 
 
@@ -246,14 +254,30 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
         best_hpen = masked_hpen.amin(dim=1, keepdim=True)
         h_permitted = permitted & (h_pen <= best_hpen + 1e-4)
         permitted = torch.where(still_raw, h_permitted, permitted)
-        # Preserve exact left-right mirror symmetry on horizontal-escape ties (even when HOLD is not permitted).
+        # Preserve exact left-right mirror symmetry on horizontal-escape ties: break colinear ties
+        # mirror-equivariantly inward (smaller |pred_ct|), then by actor heading sign, else HOLD.
         best_cost = cost.masked_fill(~permitted, float("inf"))
         choice = best_cost.argmin(dim=1)
-        left_ok = permitted[:, -1, :]
-        right_ok = permitted[:, -2, :]
-        picked_hdg = (choice == candidates.shape[1] - 1) | (choice == candidates.shape[1] - 2)
-        hdg_tie = left_ok & right_ok & ((h_pen[:, -1, :] - h_pen[:, -2, :]).abs() <= 1e-4)
-        choice = torch.where(picked_hdg & hdg_tie, torch.zeros_like(choice), choice)
+        left_idx = candidates.shape[1] - 1
+        right_idx = candidates.shape[1] - 2
+        left_ok = permitted[:, left_idx, :]
+        right_ok = permitted[:, right_idx, :]
+        picked_hdg = (choice == left_idx) | (choice == right_idx)
+        hdg_tie = left_ok & right_ok & ((h_pen[:, left_idx, :] - h_pen[:, right_idx, :]).abs() <= 1e-4)
+        tie_choice = torch.zeros_like(choice)
+        unresolved_tie = hdg_tie
+        if nodes is not None:
+            pred_ct, _ = _predicted_cross_track(nodes, candidates[..., 2])
+            l_ct = pred_ct[:, left_idx, :].abs()
+            r_ct = pred_ct[:, right_idx, :].abs()
+            inward_left = unresolved_tie & (l_ct < r_ct - 1e-4)
+            inward_right = unresolved_tie & (r_ct < l_ct - 1e-4)
+            tie_choice = torch.where(inward_left, left_idx, torch.where(inward_right, right_idx, tie_choice))
+            unresolved_tie = unresolved_tie & ~inward_left & ~inward_right
+        prop_left = unresolved_tie & (proposal[..., 2] < -1e-4)
+        prop_right = unresolved_tie & (proposal[..., 2] > 1e-4)
+        tie_choice = torch.where(prop_left, left_idx, torch.where(prop_right, right_idx, tie_choice))
+        choice = torch.where(picked_hdg & hdg_tie, tie_choice, choice)
     else:
         choice = cost.masked_fill(~permitted, float("inf")).argmin(dim=1)
 

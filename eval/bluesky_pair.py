@@ -170,7 +170,9 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 # Zero increments leave the last advertised targets selected in BlueSky.
                 commands = torch.zeros_like(commands)
             elif iterations and gap_mpc is not None:
-                route_heading = corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
+                route_heading = corridor_recovery_heading(
+                    graph[0], previous_cross_track, args.control_dt, recover_off_course=gap_horizontal_progress,
+                )
                 commands, before, after = plan_gap_maneuver(
                     env.physical, graph[-1] & live.unsqueeze(-1), commands, route_heading=route_heading,
                     horizontal_progress=gap_horizontal_progress,
