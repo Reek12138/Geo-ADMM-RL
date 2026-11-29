@@ -240,7 +240,7 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         # Keep the original kernel path for historical throughput comparisons.
         groups = self.event_checks_per_decision
         heterogeneous = self.kinematics is not None
-        if (self.family not in ("full_mixture", "complex_mixture") and not heterogeneous
+        if (self.family not in ("full_mixture", "complex_mixture", "universal_mixture") and not heterogeneous
                 and groups == 1 and not (self.audit_physics or self.native_contact_tolerance)):
             return super().step(actions)
         self.distinct = ~torch.eye(actions.shape[-2], dtype=torch.bool, device=self.device)

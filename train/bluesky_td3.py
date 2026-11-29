@@ -64,7 +64,7 @@ def _environment(args, device):
         names = ("axmax_mps2", "bank_def_rad", "vs_def_mps")
         perf = B737PerfConfig(**{name: measured[name] for name in names})
     return GeoTorchBlueSky(config, family=args.family, perf=perf, timed_departures=args.timed_departures,
-                          audit_physics=bool(args.collision_critic_weight and args.family not in ("full_mixture", "complex_mixture")
+                          audit_physics=bool(args.collision_critic_weight and args.family not in ("full_mixture", "complex_mixture", "universal_mixture")
                                              and args.event_checks_per_decision == 1),
                           detection_metres=1000 * args.detection_km, geodesic_navigation=args.geodesic_navigation,
                           correlated_yaw=args.correlated_yaw, cross_track_observation=args.cross_track_observation,
@@ -703,7 +703,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
 def train(args, *, monitor=None):
     if args.initialize_critic and not args.initialize:
         raise ValueError("Critic initialization needs an input checkpoint via --initialize")
-    is_mixture = args.family in ("full_mixture", "complex_mixture")
+    is_mixture = args.family in ("full_mixture", "complex_mixture", "universal_mixture")
     if args.timed_departures and not is_mixture:
         raise ValueError("Timed departures require the full or complex mixture")
     if args.correlated_yaw and not is_mixture:
