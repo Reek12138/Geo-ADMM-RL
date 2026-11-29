@@ -260,8 +260,6 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     creates_new_short = (short_imm & ~nominal_conflict.unsqueeze(1)).any(dim=-1)
     creates_new = torch.where(has_short_imm.unsqueeze(1), creates_new_short, creates_new_any)
     eligible = ~creates_new
-    if nodes is not None:
-        eligible = eligible & ~_outward_wall_risk(nodes, expanded_controls[..., 2])
     eligible[:, 1, :] = True  # heading=0 is always eligible fallback
 
     imm_cnt = short_imm.sum(dim=-1)  # [B, 3, N]
@@ -269,7 +267,8 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     imm_min_dist = dist.masked_fill(~(watch & (t_cpa <= imm_h)), float("inf")).amin(dim=-1)  # [B, 3, N]
     min_dist = dist.masked_fill(~watch, float("inf")).amin(dim=-1)  # [B, 3, N]
 
-    # Lexicographically prioritize short-range imminent conflicts when present, then total conflicts, then CPA distance.
+    # Lexicographically prioritize short-range imminent conflicts when present, then total conflicts,
+    # then avoiding outward corridor-wall turns (never trading away collision avoidance!), then CPA distance.
     primary_cnt = torch.where(has_short_imm.unsqueeze(1), imm_cnt, conflict_count)
     masked_p = primary_cnt.masked_fill(~eligible, aircraft + 1)
     best_p = masked_p.amin(dim=1, keepdim=True)
@@ -290,6 +289,12 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     margin = torch.where(z_ok, 50.0, 0.0)
     l_better_z = l_ok & (l_d > z_d + margin)
     r_better_z = r_ok & (r_d > z_d + margin)
+    if nodes is not None:
+        wall_risk = _outward_wall_risk(nodes, expanded_controls[..., 2])
+        # Never block the sole CPA-improving escape; only block outward wall turns when the opposite turn also improves CPA!
+        both_improve = l_better_z & r_better_z
+        l_better_z = l_better_z & ~(both_improve & wall_risk[:, 0] & ~wall_risk[:, 2])
+        r_better_z = r_better_z & ~(both_improve & wall_risk[:, 2] & ~wall_risk[:, 0])
     turn_left = l_better_z & ((~r_better_z) | (l_d > r_d + 1.0))
     turn_right = r_better_z & ((~l_better_z) | (r_d > l_d + 1.0))
     lr_tie = l_better_z & r_better_z & ((l_d - r_d).abs() <= 1.0)

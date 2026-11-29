@@ -107,9 +107,10 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt, *, recove
     projected = current + SCALE.horizon * outward.clamp_min(0.0)
     error = torch.atan2(nodes[..., 5], nodes[..., 6])
     if recover_off_course:
+        isolated = nodes[..., 21] <= 1e-6  # zero neighbors in conflict graph -> guaranteed zero simultaneous-turn pf!
         recover = (nodes[..., 8] <= 0.5) & (
-            ((outward > 0.0) & (projected >= 0.72) & (error.abs() > radians(2.0)))
-            | (error.abs() > radians(6.0))
+            ((outward > 0.0) & (projected >= 1.0) & (error.abs() > radians(2.0)))
+            | (isolated & ((error.abs() > radians(8.0)) | ((outward > 0.0) & (projected >= 0.78) & (error.abs() > radians(2.0)))))
         )
     else:
         recover = (nodes[..., 8] <= 0.5) & (outward > 0.0) & (projected >= 1.0) & (error.abs() > radians(2.0))
@@ -221,16 +222,13 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
         # total 150 s raw_count does not increase above HOLD (preserves 0 prediction failures!).
         imminent_trade_ok = has_imm_raw & ~creates_imm_new & (imm_count < hold_imm) & (raw_count <= hold_raw)
         eligible = sense_ok & (~creates_new_contact | imminent_trade_ok)
-        if nodes is not None:
-            hdg_cand = candidates[..., 2].abs() > 0.05
-            eligible = eligible & ~(hdg_cand & _outward_wall_risk(nodes, candidates[..., 2]))
     else:
         imm_count = None
         has_imm_raw = None
         eligible = sense_ok & ~creates_new_contact
     eligible[:, 0, :] = True  # Hold is always an eligible fallback.
 
-    # Score conflicting aircraft lexicographically: (imminent raw) -> raw -> buffered -> shortfall -> (horiz progress if raw>0) -> cost.
+    # Score conflicting aircraft lexicographically: (imminent raw) -> raw -> buffered -> shortfall -> (wall guard & horiz progress) -> cost.
     big_int = aircraft + 1
     if imm_count is not None:
         masked_imm = imm_count.masked_fill(~eligible, big_int)
@@ -247,13 +245,20 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
     masked_pen = penetration.masked_fill(~permitted, float("inf"))
     permitted &= (penetration <= masked_pen.amin(dim=1, keepdim=True) + 1e-4)
     if h_pen is not None:
-        # Adaptive density-horizon tier-4 (S5.3): engage horizontal CPA progress when an imminent (<= imminent_horizon)
+        # Adaptive density-horizon tier-4 (S5.3/S6.2): engage horizontal CPA progress when an imminent (<= imminent_horizon)
         # raw contact remains unresolved OR when a multi-aircraft jam (>=2 raw contacts) remains unresolved!
         still_raw = (min_raw > 0) & (has_imm_raw | (hold_raw >= 2))
         masked_hpen = h_pen.masked_fill(~permitted, float("inf"))
         best_hpen = masked_hpen.amin(dim=1, keepdim=True)
         h_permitted = permitted & (h_pen <= best_hpen + 1e-4)
         permitted = torch.where(still_raw, h_permitted, permitted)
+        # Lexicographic corridor wall guard AFTER h_pen: among candidates tied on conflict counts AND horizontal progress,
+        # prefer avoiding outward wall turns (NEVER trades away collision avoidance or CPA progress!).
+        if nodes is not None:
+            hdg_cand = candidates[..., 2].abs() > 0.05
+            wall_risk = hdg_cand & _outward_wall_risk(nodes, candidates[..., 2])
+            wall_safe = permitted & ~wall_risk
+            permitted = torch.where(wall_safe.any(dim=1, keepdim=True), wall_safe, permitted)
         # Preserve exact left-right mirror symmetry on horizontal-escape ties: break colinear ties
         # mirror-equivariantly inward (smaller |pred_ct|), then by actor heading sign, else HOLD.
         best_cost = cost.masked_fill(~permitted, float("inf"))
