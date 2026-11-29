@@ -286,7 +286,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     critic_events = torch.zeros(len(REPLAY_EVENTS), dtype=torch.long, device=device)
     actor_events = torch.zeros_like(critic_events)
     sampled_topology = torch.zeros((len(MIXTURE_NAMES), 9), dtype=torch.long, device=device)
-    mixed_traffic = args.family in ("full_mixture", "complex_mixture")
+    mixed_traffic = args.family in ("full_mixture", "complex_mixture", "universal_mixture")
     outcomes_by_traffic = torch.zeros((len(MIXTURE_NAMES), len(initial_counts)), dtype=torch.long, device=device)
     unprotected = None
     step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
@@ -436,7 +436,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     )
                 if distill_heading_escape:
                     escaped = _infeasible_heading_escape(
-                        PhysicalState(*physical), teacher, graph[3], distill_ok, imminent_horizon=120.0,
+                        PhysicalState(*physical), teacher, graph[3], distill_ok, imminent_horizon=120.0, nodes=graph[0],
                     )
                     lnav_blocked = graph[0][..., 8] > 0.5
                     if lnav_max_overlap > 0:
@@ -477,6 +477,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     physical, graph[3], gap_proposal, margin=teacher_gap_margin, route_heading=route_heading,
                     return_conflict_mask=True, return_feasible_mask=True, tie_colors=obs_colors,
                     horizontal_progress=distill_heading_escape, imminent_horizon=120.0,
+                    nodes=graph[0] if distill_heading_escape else None,
                 )
                 if distill_heading_escape:
                     near_wall = graph[0][..., CROSS_TRACK_NODE_FEATURE].abs() > 0.65
@@ -988,6 +989,7 @@ def train(args, *, monitor=None):
                   critic_short_scale_weight=critic_short_scale_weight,
                   maneuver_lr_scale=getattr(args, "maneuver_lr_scale", 1.0),
                   raw_collision_critic=getattr(args, "raw_collision_critic", False),
+                  corridor_barrier_weight=getattr(args, "corridor_barrier_weight", 0.0),
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1165,6 +1167,8 @@ def build_parser():
                         help="Expose the selected altitude and align nominal altitude across the two simulators")
     parser.add_argument("--cross-track-weight", type=float, default=0.0,
                         help="Penalize lateral route deviation of conflict-free yaw aircraft beyond 3 km")
+    parser.add_argument("--corridor-barrier-weight", type=float, default=0.0,
+                        help="Smooth mirror-even actor lookahead barrier preventing heading turns toward the 20 km corridor wall")
     parser.add_argument("--control-dt", type=float, default=6.0)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--decisions", type=int, default=100)

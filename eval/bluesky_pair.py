@@ -159,11 +159,13 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 tuning = None
                 if not getattr(args, "cold_start_admm", False):
                     tuning = output.consensus_inputs
+                call_opts = (dict(projection_options, nodes=graph[0])
+                             if projection_options.get("infeasible_heading_escape") else projection_options)
                 commands, _ = project(action, env.physical, graph[2], graph[3], tuning, iterations,
                                       args.admm_fallback, by_component=args.component_projection,
                                       vertical_heading=args.vertical_heading,
                                       directional_heading=args.directional_heading,
-                                      extra_rounds=args.dense_extra_rounds, **projection_options)
+                                      extra_rounds=args.dense_extra_rounds, **call_opts)
             elif iterations and gap_policy == "hold":
                 # Zero increments leave the last advertised targets selected in BlueSky.
                 commands = torch.zeros_like(commands)
@@ -172,6 +174,7 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 commands, before, after = plan_gap_maneuver(
                     env.physical, graph[-1] & live.unsqueeze(-1), commands, route_heading=route_heading,
                     horizontal_progress=gap_horizontal_progress,
+                    nodes=graph[0] if gap_horizontal_progress else None,
                 )
                 adjusted = commands.abs().amax(dim=-1).gt(1e-5).sum(dim=-1)
                 observations = torch.stack((live.long(), adjusted, before, after), dim=-1)

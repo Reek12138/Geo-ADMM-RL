@@ -10,7 +10,7 @@ from envs.bluesky_graph import METRES_PER_DEGREE, RADIANS
 
 FAMILIES = ("upstream", "mixed", "full_mixture", "crossing3", "crossing4", "crossing6", "head_on",
             "yaw_plus15", "yaw_minus15")
-TRAINING_MIXTURES = ("complex_mixture",)
+TRAINING_MIXTURES = ("complex_mixture", "universal_mixture")
 MIXTURE_NAMES = ("crossing", "head_on", "yaw")
 HELD_TOPOLOGIES = ("crossing13", "crossing15", "crossing17")
 EXTENDED_SCENARIOS = (
@@ -36,6 +36,10 @@ _FIXED_ROUTE_COUNTS = {
 _COMPLEX_POOL = (
     "merge_funnel", "corridor_overtake", "multi_hotspot",
     "ring_cw", "ring_ccw", "bottleneck_alt2", "complex_airspace",
+)
+_UNIVERSAL_COMPLEX_POOL = (
+    "merge_funnel", "corridor_overtake", "multi_hotspot",
+    "ring_cw", "ring_ccw", "bottleneck_alt2", "gust_yaw_mixed", "complex_airspace",
 )
 
 
@@ -221,16 +225,17 @@ def _sample_extended_scenario(family, envs, aircraft, center_lat, center_lon, ha
 
 
 def _sample_complex_mixture(envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
-                            *, timed_departures=False, correlated_yaw=False, training_yaw_degrees=None):
-    """Mix 60% standard full_mixture with 40% diverse complex airspace geometries for broad generalization."""
+                            *, timed_departures=False, correlated_yaw=False, training_yaw_degrees=None,
+                            base_fraction=0.60, pool=_COMPLEX_POOL):
+    """Mix standard full_mixture with diverse complex airspace geometries for broad generalization."""
     base = sample_routes(
         "full_mixture", envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
         timed_departures=timed_departures, correlated_yaw=correlated_yaw, training_yaw_degrees=training_yaw_degrees,
     )
-    use_complex = torch.rand(envs, device=device, generator=rng) >= 0.60
+    use_complex = torch.rand(envs, device=device, generator=rng) >= float(base_fraction)
     if not use_complex.any():
         return base
-    choice = torch.randint(0, len(_COMPLEX_POOL), (envs,), device=device, generator=rng)
+    choice = torch.randint(0, len(pool), (envs,), device=device, generator=rng)
     slots = torch.arange(aircraft, device=device)
     fleet = torch.randint(min(8, aircraft), aircraft + 1, (envs, 1), device=device, generator=rng)
     fields_map = {
@@ -246,7 +251,7 @@ def _sample_complex_mixture(envs, aircraft, center_lat, center_lon, half_km, rng
         "departure_seconds": base.departure_seconds.clone(),
         "route_count": base.route_count.clone(),
     }
-    for idx, scen in enumerate(_COMPLEX_POOL):
+    for idx, scen in enumerate(pool):
         mask = use_complex & (choice == idx)
         if not mask.any():
             continue
@@ -271,6 +276,13 @@ def sample_routes(family, envs, aircraft, center_lat, center_lon, half_km, rng, 
             envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
             timed_departures=timed_departures, correlated_yaw=correlated_yaw,
             training_yaw_degrees=training_yaw_degrees,
+        )
+    if family == "universal_mixture":
+        return _sample_complex_mixture(
+            envs, aircraft, center_lat, center_lon, half_km, rng, device, dtype,
+            timed_departures=timed_departures, correlated_yaw=correlated_yaw,
+            training_yaw_degrees=training_yaw_degrees,
+            base_fraction=0.55, pool=_UNIVERSAL_COMPLEX_POOL,
         )
     if correlated_yaw and family != "full_mixture":
         raise ValueError("Correlated yaw is enabled only for the full training mixture")

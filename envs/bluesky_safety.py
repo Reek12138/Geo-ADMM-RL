@@ -10,7 +10,7 @@ from core.admm_layer import altitude_admm, speed_admm
 from core.conflict_graph import _ball_interval, closest_approach, connected_components
 from core.layer_search import improve_layer_choices, improve_three_aircraft_choices, layer_clearance
 from core.native_vertical import exact_imminent_clearance
-from envs.bluesky_graph import SCALE
+from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, SCALE
 from envs.observations import LAYER
 
 KNOT = 0.514444
@@ -197,7 +197,19 @@ def coordination_loss(action, physical, adjacency, active, consensus, iterations
     return loss
 
 
-def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, imminent_horizon=65.0):
+def _outward_wall_risk(nodes, candidate_headings, *, horizon_s=45.0, wall_threshold=0.85):
+    """Return mirror-equivariant mask of heading candidates projected to push an aircraft past the corridor wall."""
+    ct = nodes[..., CROSS_TRACK_NODE_FEATURE]  # [B, N], +/-1.0 = +/-20 km corridor wall (mirror-ODD)
+    heading_error = torch.atan2(nodes[..., 5], nodes[..., 6])  # mirror-ODD
+    speed_mps = nodes[..., 0].clamp(0.4, 1.3) * 220.0  # mirror-EVEN
+    scale = speed_mps * (float(horizon_s) / 20_000.0)
+    pred_ct_0 = ct + scale * (-heading_error).sin()  # [B, N]
+    alpha = -heading_error.unsqueeze(1) + candidate_headings * radians(5.0)  # [B, C, N]
+    pred_ct = ct.unsqueeze(1) + scale.unsqueeze(1) * alpha.sin()  # [B, C, N]
+    return (pred_ct.abs() > float(wall_threshold)) & (pred_ct.abs() > pred_ct_0.unsqueeze(1).abs() + 0.005)
+
+
+def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, imminent_horizon=65.0, nodes=None):
     """Tier-3 symmetric horizontal heading escape ONLY for aircraft with imminent unresolved conflicts."""
     need = active & ~aircraft_feasible
     if not need.any():
@@ -241,6 +253,8 @@ def _infeasible_heading_escape(state, controls, active, aircraft_feasible, *, im
     creates_new_short = (short_imm & ~nominal_conflict.unsqueeze(1)).any(dim=-1)
     creates_new = torch.where(has_short_imm.unsqueeze(1), creates_new_short, creates_new_any)
     eligible = ~creates_new
+    if nodes is not None:
+        eligible = eligible & ~_outward_wall_risk(nodes, expanded_controls[..., 2])
     eligible[:, 1, :] = True  # heading=0 is always eligible fallback
 
     imm_cnt = short_imm.sum(dim=-1)  # [B, 3, N]
@@ -283,7 +297,7 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
                       early_layer_search=False, exact_layer_forecast=False,
                       joint_layer_search=False, joint_layer_reserve=0.0, exchange=None, colored_updates=False,
                       observe_residuals=None, return_aircraft_feasible=False, tie_colors=None,
-                      infeasible_heading_escape=False):
+                      infeasible_heading_escape=False, nodes=None):
     action = action[..., 4:]
     state = PhysicalState(*state)
     ground_delta = CAS_DELTA * (state.tas / state.cas.clamp_min(1)).clamp(0.8, 2.0)
@@ -325,7 +339,7 @@ def protected_command(action, state, adjacency, active, consensus, iterations, f
         feasible = feasible | layer_feasible
         aircraft_feasible = aircraft_feasible | aircraft_layer_feasible
     if infeasible_heading_escape:
-        controls = _infeasible_heading_escape(state, controls, active, aircraft_feasible)
+        controls = _infeasible_heading_escape(state, controls, active, aircraft_feasible, nodes=nodes)
     out = controls.masked_fill(~active.unsqueeze(-1), 0.0)
     if return_aircraft_feasible:
         return out, feasible, aircraft_feasible

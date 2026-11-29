@@ -6,7 +6,7 @@ import torch
 
 from core.conflict_graph import _ball_interval, closest_approach, greedy_colors
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, SCALE
-from envs.bluesky_safety import PhysicalState, _active_pairs, _forecast_command
+from envs.bluesky_safety import PhysicalState, _active_pairs, _forecast_command, _outward_wall_risk
 from envs.observations import LAYER
 
 _VERTICAL_RATE = 7.62
@@ -109,7 +109,8 @@ def corridor_recovery_heading(nodes, previous_cross_track, control_dt):
 
 
 def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=None, return_conflict_mask=False,
-                      return_feasible_mask=False, tie_colors=None, horizontal_progress=False, imminent_horizon=65.0):
+                      return_feasible_mask=False, tie_colors=None, horizontal_progress=False, imminent_horizon=65.0,
+                      nodes=None):
     """Choose a decentralized gap-tick action from passive ADS-B tracks alone.
 
     Each aircraft relies exclusively on locally sensed tracks (no inter-aircraft
@@ -212,6 +213,9 @@ def plan_gap_maneuver(physical, active, proposal, *, margin=6.0, route_heading=N
         # total 150 s raw_count does not increase above HOLD (preserves 0 prediction failures!).
         imminent_trade_ok = has_imm_raw & ~creates_imm_new & (imm_count < hold_imm) & (raw_count <= hold_raw)
         eligible = sense_ok & (~creates_new_contact | imminent_trade_ok)
+        if nodes is not None:
+            hdg_cand = candidates[..., 2].abs() > 0.05
+            eligible = eligible & ~(hdg_cand & _outward_wall_risk(nodes, candidates[..., 2]))
     else:
         imm_count = None
         has_imm_raw = None

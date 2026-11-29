@@ -93,6 +93,7 @@ FLEET_PROFILES: dict[str, tuple[str, ...]] = {
     "dh8d": ("DH8D",),
     "mixed_commercial": ("B772", "A333", "B738", "A320", "E190"),
     "mixed_full": ("B772", "B738", "A320", "E190", "C550", "DH8D"),
+    "mixed_curriculum": ("B737", "B737", "B738", "A320", "B772", "A333", "E190", "C550", "DH8D"),
 }
 
 

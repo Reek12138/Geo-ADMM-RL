@@ -8,7 +8,7 @@ from math import cos, pi, radians
 import torch
 from torch.nn import functional as F
 
-from envs.bluesky_graph import ObservationProfile
+from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, ObservationProfile
 from envs.bluesky_safety import PhysicalState, _directional_heading, coordination_loss, expected_mode_risk, lookahead_risk
 from models.graphformer import Actor, TwinCritic, mirror_observations
 
@@ -719,7 +719,8 @@ class TD3:
                  actor_dense_risk=None, actor_overlap_risk=None, actor_risk_vertical_margin=0.0,
                  actor_risk_horizontal_margin=0.0, actor_risk_topk=3, actor_risk_heading_scale=1.0,
                  actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
-                 critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False):
+                 critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False,
+                 corridor_barrier_weight=0.0):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -817,6 +818,7 @@ class TD3:
         self.saturated_projection_scale = float(saturated_projection_scale)
         self.saturated_mode_floor_weight = float(saturated_mode_floor_weight)
         self.critic_short_scale_weight = float(critic_short_scale_weight)
+        self.corridor_barrier_weight = float(corridor_barrier_weight)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -1041,6 +1043,17 @@ class TD3:
                         conflict_maneuver=conflict_maneuver,
                     )
                     actor_loss = actor_loss + self.navigation_weight * navigation
+                if self.corridor_barrier_weight > 0.0:
+                    node_b = batch.graph[0]
+                    ct_b = node_b[..., CROSS_TRACK_NODE_FEATURE]
+                    hdg_err_b = torch.atan2(node_b[..., 5], node_b[..., 6])
+                    spd_b = node_b[..., 0].clamp(0.4, 1.3) * 220.0
+                    exp_hdg = policy.logits.softmax(dim=-1)[..., 3] * policy.heading
+                    pred_ct1 = ct_b + (spd_b * (45.0 / 20_000.0)) * (-hdg_err_b + exp_hdg * radians(5.0)).sin()
+                    pred_ct3 = ct_b + (spd_b * (75.0 / 20_000.0)) * (-hdg_err_b + (3.0 * exp_hdg) * radians(5.0)).sin()
+                    b1 = (F.softplus((pred_ct1.abs() - 0.74) * 12.0) / 12.0).square()
+                    b3 = (F.softplus((pred_ct3.abs() - 0.84) * 12.0) / 12.0).square()
+                    actor_loss = actor_loss + self.corridor_barrier_weight * _active_mean(b1 + 0.5 * b3, active)
                 proj_w = self.current_projection_weight
                 if proj_w > 0.0:
                     proj_sample_weight = None

@@ -3773,6 +3773,67 @@ def test_s52_imminent_escape_and_distill_heading_escape(tmp_path):
     assert targs.distill_heading_escape and targs.maneuver_lr_scale == 12.0 and targs.raw_collision_critic
 
 
+def test_v6_corridor_guard_barrier_and_universal_curriculum(tmp_path):
+    from envs.bluesky_fleet import FLEET_PROFILES, fleet_kinematics_tensors, sample_fleet_indices
+    from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE
+    from envs.bluesky_safety import _outward_wall_risk
+    from envs.bluesky_traffic import sample_routes
+    from models.graphformer import mirror_observations
+    from train.bluesky_td3 import build_parser as train_parser
+    from train.td3 import Rollout, TD3
+
+    # 1. universal_mixture + mixed_curriculum cover variable densities and all heterogeneous specs incl. B737 & DH8D
+    rng = torch.Generator().manual_seed(60001)
+    routes = sample_routes("universal_mixture", 64, 26, 45.0, 0.0, 150.0, rng, "cpu", timed_departures=True)
+    counts = routes.active.sum(dim=-1)
+    assert int(counts.min()) < 20 and int(counts.max()) == 26
+    assert (routes.category == 0).any() and (routes.category == 1).any() and (routes.category == 2).any()
+    assert "B737" in FLEET_PROFILES["mixed_curriculum"] and "DH8D" in FLEET_PROFILES["mixed_curriculum"]
+    fidx = sample_fleet_indices("mixed_curriculum", 16, 26, rng, "cpu")
+    kin = fleet_kinematics_tensors("mixed_curriculum", fidx)
+    assert kin["vs_def_mps"].shape == (16, 26) and float(kin["vs_def_mps"].min()) < 6.0 < float(kin["vs_def_mps"].max())
+
+    # 2. S6 _outward_wall_risk blocks outward turns near the +20 km wall, allows inward turns, and is strictly mirror-equivariant
+    nodes = torch.zeros(1, 2, 24)
+    nodes[0, 0, 0] = 0.90  # speed ~198 m/s
+    nodes[0, 0, CROSS_TRACK_NODE_FEATURE] = 0.88  # +17.6 km (near right wall!)
+    nodes[0, 0, 5] = -0.15  # heading_error < 0 (already slightly outward or parallel)
+    nodes[0, 0, 6] = 0.988
+    nodes[0, 1, 0] = 0.90
+    nodes[0, 1, CROSS_TRACK_NODE_FEATURE] = 0.10  # inside safe inner corridor (+2 km)
+    nodes[0, 1, 6] = 1.0
+    cand_hdg = torch.tensor([[[-1.0, -1.0], [0.0, 0.0], [1.0, 1.0]]])  # [B=1, C=3, N=2]
+    risk = _outward_wall_risk(nodes, cand_hdg)
+    assert bool(risk[0, 2, 0]) and not bool(risk[0, 0, 0])  # right turn blocked, left (inward) allowed!
+    assert not risk[0, :, 1].any()  # inner-corridor aircraft completely unrestricted!
+    mn, _ = mirror_observations(nodes, torch.zeros(1, 2, 2, 18))
+    risk_m = _outward_wall_risk(mn, cand_hdg)
+    assert torch.equal(risk[:, 0], risk_m[:, 2]) and torch.equal(risk[:, 2], risk_m[:, 0])
+
+    # 3. Differentiable corridor_barrier_weight trains cleanly & CLI flag parses
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "v60"),
+        "--family", "universal_mixture", "--fleet-profile", "mixed_curriculum",
+        "--corridor-barrier-weight", "0.60",
+    ])
+    assert targs.family == "universal_mixture" and targs.fleet_profile == "mixed_curriculum" and targs.corridor_barrier_weight == 0.60
+    learner = TD3("cpu", width=32, equivariant_actor=True, corridor_barrier_weight=0.60, critic_warmup_updates=0)
+    active = torch.ones(2, 2, dtype=torch.bool)
+    edges = torch.zeros(2, 2, 2, 18)
+    adj = torch.zeros(2, 2, 2, dtype=torch.bool)
+    g = (torch.cat((nodes, mn), dim=0), edges, adj, active)
+    a_act = torch.zeros(2, 2, 7); a_act[..., 0] = 1.0
+    pos = torch.zeros(2, 2, 3); ddir = torch.zeros(2, 2, 2); ddir[..., 1] = 1.0
+    sc = torch.full((2, 2), 185.0)
+    phys = (pos, ddir, sc, torch.zeros_like(sc), sc, sc, torch.zeros_like(sc))
+    rb = Rollout(g, a_act, torch.zeros(2, 2), g, torch.zeros(2, 2, dtype=torch.bool),
+                 torch.zeros(2, 2, 3), torch.zeros(2, 2, dtype=torch.bool), phys,
+                 torch.zeros(2, dtype=torch.long), torch.zeros(2, dtype=torch.long), next_physical=phys)
+    c1, _ = learner.update(rb)
+    c2, a2 = learner.update(rb)
+    assert torch.isfinite(c1) and torch.isfinite(c2) and a2 is not None and torch.isfinite(a2)
+
+
 
 
 
