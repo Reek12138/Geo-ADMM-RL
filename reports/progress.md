@@ -2714,3 +2714,48 @@ Task 68 完整结案后复用既有 SOFY 单卡启动 Task 69，状态 RUNNING�
 输入清单 SHA-256 `81932db044b316f5644d1b361ebd2c364e26c1e1706e61ef0cabdde4ba5d685c`，提交配置 `181b127631a8ded7fbb6dde200ff7bbc1ba7bc25fc27e28558d70f0e4461a4e0`，设备实际配置 `108828ca823e87c6d0679e52a67b69485dba60ca744823a0afc97c917832dd44`。[提交日志](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/submit.log) · [实际配置](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/training/config.json)
 
 Task 69 原始轨迹投影标签已进入 PPU Actor 批次。在 1,770 更新已完成 220 轮，Actor 累计采样教师与执行动作有差别的可行标签 694 个。Actor／Critic 损失均有限，早段吞吐 10.8029 updates/s。[PPU 训练遥测](/dataset-cpfs5/vtm-foundation-pretrain/personal/zhuy25/Geo_ADMM_RL_20261123/bluesky-gate2/b35-v2.3-shadow-distillation-20k.sV7usQ/training/metrics.jsonl)
+
+
+---
+
+## 2026-11-26 — 2026-11-30：v2.4 → v5 → v6.1 + S6.2 架构升级、复杂异构空域与 20-Cell 盲测 OOD 总结
+
+> 全部结构化实测数据、套件汇总与 SHA-256 指纹已归档于 [`reports/v61_s62_benchmark_summary.json`](v61_s62_benchmark_summary.json)，交互式技术报告见 [`docs/v6-technical-report.html`](../docs/v6-technical-report.html)。正式留出集 `12001–12005` 在整个 v2–v6 迭代期间保持 **100% 封存未触碰**。
+
+### 关键代码与架构里程碑
+
+1. **v2.4–v3.5（训练范式与核心 Bug 修复）**：
+   - 修复 TD3 12 s MPC 相位对齐、canonical `8/ρ` ADMM 初始对偶重缩放与未缩放延迟乘子传输、等变无回声教师蒸馏（`--equivariant-distill-teacher`, `--zero-proposal-distill-teacher`）、HOLD/ACT 平衡蒸馏（`--projection-hold-fraction`）与多邻域/重叠连续时间风险损失。
+2. **v4（复杂空域与异构机群扩展）**：
+   - 新增 `envs/bluesky_fleet.py`（9 种真实 ICAO 机型：`B737/B738/A320/B772/A333/0B744/E190/C550/DH8D` 及 `mixed_commercial / mixed_full / mixed_curriculum`，刻意保留四发重型机 `0B744` 用于盲测 OOD）；
+   - 新增 9 类扩展复杂空域（`crossing8`, `merge_funnel`, `corridor_overtake`, `multi_hotspot`, `ring_cw`, `ring_ccw`, `bottleneck_alt2`, `gust_yaw_mixed`, `complex_airspace`）与 `eval/multiscale_benchmark.py`；
+   - `v4.11c@2k`（SHA-256 `701103ccdcced50589f2b19864fc621570c1b45534cfdbb32c782acc08e6e59b`）在冻结双开发面板达到 `718/720 (99.72%, c=2, e=0)`、`Q=4/4`、`Mirror=0.0`，纯 RL Raw 提升至 `580/720 (80.56%)`。
+3. **v5（6.04M 等变 GraphFormer 与对称水平逃逸蒸馏）**：
+   - `models/graphformer.py` 升级为 `v5` 架构（Actor `6,038,036` 参数 / TwinCritic `6,892,594` 参数，集成 `maneuver_clearance`、`global_context`、`vertical_context`、`horizontal_context`、`decoupled_altitude`、`policy_refinement`）并新增校准多步原始碰撞 Critic（`--raw-collision-critic`）与差异化机动学习率（`--maneuver-lr-scale`）；
+   - `v5.1a@8k`（SHA-256 `5614cf2bada34da11b75dcdef3e317afe904190736245173b92dd1f6bc741e91`）将双面板纯 RL Raw 一举拉升至 **`681/720 (94.58%, c=36)`**（较 v1 `428/720` 碰撞降 `8.1×`），但存在 `Q=3/4`、越界偏多（盲测 OOD `e=38`）与动作代价偏高问题。
+4. **v6.1 + S6.2（单卡 1-PPU 反作弊与综合稳健性升级）**：
+   - 训练侧引入 `universal_mixture`（65/35 平衡核心与扩展空域）、`mixed_curriculum`（24 机异构域随机化）、安全空域防过控正则（`--safe-hold-weight`）与光滑走廊墙势垒（`--corridor-barrier-weight`），保留垂直不可行 S6.1 逃逸标签；
+   - 护盾侧升级为 **`S6.2` 词典序安全护盾**：严格按 `碰撞规避 / CPA 最大化 → 走廊墙距离决胜` 排序，并加入孤立无冲突机零预测失效（zero-pf）LNAV 平滑回航。
+   - 全量回归测试扩充至 **`123/123 passed`**。
+
+### v6.1a 1-PPU 训练里程碑（冻结原生 0.05 s 双开发面板 720 架）
+
+| 更新步数 | Checkpoint SHA-256（前 16 位） | 冻结护盾 Dev (`720` 架) | 纯 RL Raw (`720` 架) | 4 案原生 Q | 256 状态镜像误差 |
+| ---: | :---: | ---: | ---: | :---: | :---: |
+| `2,000` | `0d3770ec99eebd6a` | `706/720` (`98.06%`, c=10, e=3) | `634/720` (`88.06%`, c=86) | `3/4` | `0.0` |
+| `4,000` | `7d5a097c1921c8ed` | `715/720` (`99.31%`, c=2, e=3) | `622/720` (`86.39%`, c=98) | `3/4` | `0.0` |
+| `6,000` | `1b16099719ec77d3` | **`719/720` (`99.86%`, c=0, e=1)** | `651/720` (`90.42%`, c=68) | `3/4` | `0.0` |
+| **`8,000`** | **`c7c1384c027fd145`** | **`718/720` (`99.72%`, c=0, e=1)** | **`665/720` (`92.36%`, c=54)** | **`4/4`** | **`0.0`** |
+| `10,000` | `b03026385b57a4a3` | `717/720` (`99.58%`, c=2, e=0) | `653/720` (`90.69%`, c=66) | `3/4` | `0.0` |
+| `12,000` | `76f8be5696e05400` | `713/720` (`99.03%`, c=4, e=2) | `668/720` (`92.78%`, c=52) | `4/4` | `0.0` |
+
+- **线性盆地 Model-Soup（`v6.1-Soup-40-60 = 0.4 * v5.1a@8k + 0.6 * v6.1a@8k`）**：SHA-256 `89e88b6ce466e191966aa71ff298ca111e86b20698e3406f7d960e9ba308d718`，零额外训练算力实现冻结 Dev `716/720 (99.44%, c=2, e=0, pf=0)`、**`Q=4/4 [+6.30, +0.98, +12.44, +1.73]`**、`Mirror=0.0`，纯 RL Raw 达 **`680/720 (94.44%, c=38)`**（`dev-61231` 单面板创纪录 `349/360 = 96.94%, c=10, e=0`）。
+
+### 20-Cell 全量压力与全新盲测 OOD（`91001–91003`）汇总（每模型 6,768 架，合计 27,072 架原生 0.05 s）
+
+- **Tier-1 Dev + S6.2 (`720` 架)**：`v6.1a@8k` **`718/720 (99.72%, c=0/720, cost=20.61)`**；`v4.11c@2k` `718/720 (c=2, cost=17.20)`；`v6.1-Soup-40-60` `716/720 (c=2, pf=0)`；`v5.1a@8k` `711/720 (c=2, e=5)`。
+- **Warm-Start vs Cold-Start ADMM 消融 (`dev-61231`, `360` 架)**：所有模型启用 RL 热启动后均严格优于冷启动（`v4.11c@2k` `355→360, c:4→0`；`v6.1a@8k` `357→359, c:2→0`；`v6.1-Soup-40-60` `355→359, c:2→0, e:2→0`）。
+- **Tier-2 Stress + S6.2 (`1,380` 架)**：`v6.1-Soup-40-60` 到达率第 1（**`1335/1380 = 96.74%, 98.41% colfree`**），`v5.1a@8k` 零碰撞率第 1（`98.99%, c=14`），`v6.1a@8k` `96.45% (98.26% colfree)`。
+- **Tier-2 Stress Pure RL Raw (`1,380` 架)**：**`v6.1a@8k` 第 1（`1138/1380 = 82.46%, u=2, cost=27.14`）**，领先 `v5.1a@8k` (`81.59%, u=10, cost=32.18`) 与 `v4.11c@2k` (`70.72%, c=404`)。
+- **Tier-2B Blind OOD + S6.2 (`1,584` 架，未见种子 `91001–91003`)**：**`v6.1a@8k` `1546/1584 (97.60%, 99.12% colfree, c=14, e=19, cost=28.70)`**（36 机超密 `422/432 = 97.69%` 第 1、75 km/200 s 28 机 `327/336 = 97.32%` 第 1、40% 丢包+24 s `238/240 = 99.17%, c=0`）；`v4.11c@2k + S6.2` `1546/1584 (98.74% colfree, c=20)`；`v6.1-Soup-40-60` `1539/1584 (99.24% colfree, c=12)`；`v5.1a@8k` `1525/1584 (99.37% colfree, c=10, e=38)`。
+- **Tier-2B Blind OOD Pure RL Raw (`1,344` 架)**：`v5.1a@8k` `1094/1344 (81.40%, e=16)`；`v6.1a@8k` `1093/1344 (81.32%, e=5, cost=30.43)`（36 机 Raw `80.09%`、异构 24 机 Raw `78.82%`、未见 `0B744` Raw `84.03%, e=0` 三项第一）；`v4.11c@2k` `931/1344 (69.27%, c=410)`。
