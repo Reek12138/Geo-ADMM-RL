@@ -1,7 +1,7 @@
 """Multi-scale, multi-count, multi-scenario native BlueSky evaluation matrix runner.
 
 Runs structured experiments across spatial scales (75 / 150 / 250 km), aircraft counts
-(8 / 12 / 20 / 30), diverse traffic geometries (core 6 + 8 extended scenarios),
+(8 / 12 / 20 / 30), diverse traffic geometries (core 6 + 9 extended scenarios),
 staggered continuous streams, and communication-degradation stress tests, with
 cross-family parallelism (--parallel-pairs) and multi-PPU sharding (--shard-index / --num-shards).
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import mean
 from time import perf_counter
 
-from eval.bluesky_pair import FAMILIES, build_parser as pair_parser, compare
+from eval.bluesky_pair import build_parser as pair_parser, compare
 from envs.bluesky_traffic import EXTENDED_SCENARIOS
 
 
