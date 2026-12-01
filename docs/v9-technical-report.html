@@ -1,0 +1,1582 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Geo-ADMM-RL 技术报告：高密度异构三维空域去中心化防撞强化学习（v1 → v9.0 + S8.5）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #f8fafc;
+      --card: #ffffff;
+      --sidebar: #ffffff;
+      --border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #0284c7;
+      --primary-foreground: #ffffff;
+      --success: #059669;
+      --warning: #d97706;
+      --error: #dc2626;
+      --code-foreground: #0369a1;
+      --chart-1: #0284c7;
+      --chart-2: #059669;
+      --chart-3: #d97706;
+      --chart-4: #dc2626;
+      --chart-5: #7c3aed;
+      --chart-6: #0891b2;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0b1220;
+        --card: #111a2e;
+        --sidebar: #0e1628;
+        --border: #1e293b;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --primary: #38bdf8;
+        --primary-foreground: #0b1220;
+        --success: #34d399;
+        --warning: #fbbf24;
+        --error: #f87171;
+        --code-foreground: #7dd3fc;
+      }
+    }
+    html { scroll-behavior: smooth; }
+    body {
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .nav-link.active {
+      background: color-mix(in srgb, var(--primary) 14%, transparent);
+      color: var(--primary);
+      border-left: 3px solid var(--primary);
+      font-weight: 600;
+    }
+    .pill-btn {
+      transition: all 0.15s ease;
+    }
+    .pill-btn.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .bar-fill {
+      transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .badge-ok {
+      background: color-mix(in srgb, var(--success) 15%, transparent);
+      color: var(--success);
+      border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+    }
+    .badge-warn {
+      background: color-mix(in srgb, var(--warning) 15%, transparent);
+      color: var(--warning);
+      border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+    }
+    .badge-err {
+      background: color-mix(in srgb, var(--error) 15%, transparent);
+      color: var(--error);
+      border: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
+    }
+    .badge-pri {
+      background: color-mix(in srgb, var(--primary) 14%, transparent);
+      color: var(--primary);
+      border: 1px solid color-mix(in srgb, var(--primary) 32%, transparent);
+    }
+    .code-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--foreground) 7%, transparent);
+      color: var(--code-foreground);
+    }
+    .table-wrap { overflow-x: auto; }
+    table th, table td { white-space: nowrap; }
+    @media (max-width: 1024px) {
+      .sidebar-toc { display: none; }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="flex min-h-screen">
+    <!-- Left Sticky Navigation -->
+    <aside class="sidebar-toc w-64 shrink-0 border-r border-[var(--border)] bg-[var(--sidebar)] sticky top-0 h-screen overflow-y-auto px-4 py-6">
+      <div class="mb-6 pb-4 border-b border-[var(--border)]">
+        <div class="inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded-full badge-pri mb-2">
+          <span>TECHNICAL REPORT</span>
+          <span>·</span>
+          <span>v9.0 + S8.5</span>
+        </div>
+        <h1 class="text-base font-bold leading-snug text-[var(--foreground)]">Geo-ADMM-RL</h1>
+        <p class="text-xs text-[var(--muted-foreground)] mt-1">面向高密度三维异构空域的去中心化安全强化学习与多级几何护盾</p>
+      </div>
+      <nav class="space-y-1 text-xs" id="toc-nav">
+        <a href="#sec-overview" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">1. 项目全景与核心突破</a>
+        <a href="#sec-physics" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">2. 物理约束与 ATC 入口放行</a>
+        <a href="#sec-scenarios" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">3. 18 类空域与 9 机型图谱</a>
+        <a href="#sec-architecture" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">4. v5 等变网络与 S8.5 护盾</a>
+        <a href="#sec-training" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">5. 双引擎训练与 v8/v9 演进</a>
+        <a href="#sec-results" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">6. 14 项全量与 80 架次仪表盘</a>
+        <a href="#sec-antihack" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">7. 反 Hack 审计与时空密度实证</a>
+        <a href="#sec-artifacts" class="nav-link block px-3 py-2 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]">8. 模型选型与可复现说明</a>
+      </nav>
+      <div class="mt-8 pt-4 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] space-y-1.5">
+        <div class="flex justify-between"><span>更新日期</span><span class="font-mono text-[var(--foreground)]">2026-12-01</span></div>
+        <div class="flex justify-between"><span>训练算力</span><span class="font-mono text-[var(--foreground)]">1 × RTX 4090</span></div>
+        <div class="flex justify-between"><span>审计引擎</span><span class="font-mono text-[var(--foreground)]">BlueSky 0.05s</span></div>
+        <div class="flex justify-between"><span>回归测试</span><span class="font-mono text-[var(--success)]">128 / 128 PASS</span></div>
+        <div class="flex justify-between"><span>正式 Holdout</span><span class="font-mono text-[var(--success)]">12001–12005 封存</span></div>
+      </div>
+    </aside>
+
+    <!-- Main Report Column -->
+    <main class="flex-1 min-w-0 max-w-6xl mx-auto px-5 sm:px-8 py-8 space-y-12">
+
+      <!-- SECTION 1: HERO & OVERVIEW -->
+      <section id="sec-overview" class="space-y-6">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-8 shadow-sm">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full badge-pri">去中心化多智能体 RL</span>
+            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full badge-ok">0 / 4,170 全量零碰撞</span>
+            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full badge-ok">80 架次/场景 100% 到达</span>
+            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full badge-ok">Mirror = 0.0 · Q = 4/4 (8/8 全正)</span>
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--foreground)]">
+            Geo-ADMM-RL 技术报告：高密度异构三维空域去中心化防撞策略与 S8.5 零碰撞安全体系
+          </h2>
+          <p class="mt-3 text-sm text-[var(--muted-foreground)] max-w-4xl">
+            <strong>研究概述：</strong>在真实民航物理仿真器 <span class="code-chip">BlueSky</span>（0.05 秒步长逐帧审计）中，面对多达 <strong>12–80 架</strong>、涵盖 <strong>9 种真实 ICAO 机型</strong>（宽体四发、重型宽体、窄体客机、支线喷气、公务机、慢速涡桨）的 <strong>18 类对称与非对称随机空域</strong>，我们构建了<strong>精确镜像等变图注意力策略（v5 GraphFormer, 6.04M 参数）</strong>、<strong>轴解耦上游疏导与真实空域抗过拟合训练（v8.0 / v9.0）</strong>、<strong>ATC 入口扇区间隔放行（Entry-Gate Metering）</strong>与<strong>S8.1–S8.5 零碰撞及防越界几何安全护盾</strong>。在合理战术感知范围（<strong>45 km / 150 s</strong>）下，系统既实现了纯 RL 裸奔碰撞率 <strong>55.6%–62.5%</strong> 的跨代压缩，又在兜底保护后于 10 项全量基准（<strong>4,170 架次，最高 80 架次/场景</strong>）中实现 <strong>100.000% 零碰撞（0 / 4,170）</strong>与规划器零失败（<span class="code-chip">pf = 0</span>）。
+          </p>
+
+          <!-- Key KPI Strip -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+              <div class="text-xs text-[var(--muted-foreground)]">S8.5 受保护全量 10 项零碰撞率</div>
+              <div class="text-2xl font-bold tabular-nums mt-1 text-[var(--success)]">100.00%</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-1">
+                <span class="font-semibold text-[var(--foreground)]">v9.0-Soup + S8.5</span>: <span class="text-[var(--success)] font-semibold">col = 0 / 4,170</span><br/>
+                <span class="code-chip">pf = 0</span> · 越界仅 2/4,170 (0.048%)
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+              <div class="text-xs text-[var(--muted-foreground)]">80 架次/场景异构随机空域压测</div>
+              <div class="text-2xl font-bold tabular-nums mt-1 text-[var(--success)]">720 / 720</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-1">
+                3 套模型 + S8.5 全部 <span class="text-[var(--success)] font-semibold">100.00%</span> 到达<br/>
+                盲测终端混流 (36–80ac): <span class="text-[var(--success)] font-semibold">690 / 690</span>
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+              <div class="text-xs text-[var(--muted-foreground)]">纯 RL 零护盾（admm-k = 0）泛化</div>
+              <div class="text-2xl font-bold tabular-nums mt-1 text-[var(--primary)]">-55.6% ~ -62.5%</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-1">
+                <span class="font-semibold text-[var(--foreground)]">v8.0@2k</span> 4 单元 1,494ac: <span class="text-[var(--primary)] font-semibold">c: 108 → 48</span><br/>
+                50ac 随机异构: c: 32 → 12（自由飞行降 7×）
+              </div>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+              <div class="text-xs text-[var(--muted-foreground)]">反 Hack 与防过拟合硬核审计</div>
+              <div class="text-2xl font-bold tabular-nums mt-1 text-[var(--foreground)]">128 / 128</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-1">
+                512-State Mirror = <span class="text-[var(--success)] font-semibold">0.0</span> · Q = <span class="text-[var(--success)] font-semibold">8/8 全正</span><br/>
+                0B744 &amp; terminal_mixed_flow 严格盲测
+              </div>
+            </div>
+          </div>
+
+          <!-- Three-column Executive Insights -->
+          <div class="mt-6 pt-5 border-t border-[var(--border)] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+              <div class="font-semibold text-[var(--foreground)] mb-1">① 如何从根因彻底清零后处理残余碰撞？</div>
+              <p class="text-[var(--muted-foreground)]">逐帧回放定位了 4 类物理失效：① 球面大地投影高估水平间隔约 +115 m；② 1,000 ft 带内缺 4 层正交格点；③ 波次刷新直接叠在慢速涡桨机航迹上；④ 航点过点（&gt;90°）翻转线性偏航符号致冲出走廊。通过 <strong>S8.1–S8.5 + ATC 入口放行</strong>从机理上全部根除。</p>
+            </div>
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+              <div class="font-semibold text-[var(--foreground)] mb-1">② 纯 RL 为何在非对称异构 50 机上暴涨？</div>
+              <p class="text-[var(--muted-foreground)]"><span class="code-chip">v8.0</span> 引入<strong>轴解耦上游疏导（仅对速度与高度通量求导、严格截断航向梯度）</strong>与 S8 蒸馏，在 4 单元 1,494 架次纯 RL 裸奔中将碰撞砍半以上（108 → 48）；<span class="code-chip">v9.0</span> 进一步在非对称真实空域与 45 km 合理感知上训练，并通过 50/50 融合得到全量零碰冠军 <span class="code-chip">v9.0-Soup-50-50</span>。</p>
+            </div>
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+              <div class="font-semibold text-[var(--foreground)] mb-1">③ 80 架次压测是否存在“空域稀释”水分？</div>
+              <p class="text-[var(--muted-foreground)]">经精确时空运动学核验：80 架飞机在 <strong>0–6 分钟内全部进场</strong>，<strong>同时在空峰值达 79–80 架</strong>，压缩在仅 <strong>1,000 ft 厚</strong>的单高度层剖面内；若不避碰直飞，单场自然碰撞高达 <strong>88–148 对（涉及 75%–92% 飞机）</strong>，等效瞬时密度约 <strong>18 架 / 万 km² / 单 1,000 ft 层</strong>，远超真实繁忙扇区峰值。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 2: PHYSICS & ENTRY-GATE METERING -->
+      <section id="sec-physics" class="space-y-4">
+        <div class="flex items-end justify-between gap-4">
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 02 · Problem, Physics &amp; Entry Metering</span>
+            <h2 class="text-xl font-bold mt-0.5">物理环境、状态观测、硬约束与 ATC 入口间隔放行</h2>
+          </div>
+          <span class="text-xs text-[var(--muted-foreground)]">所有物理判定阈值严格锁定，零放宽</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Interactive Physics Cylinder Diagram -->
+          <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col justify-between">
+            <div>
+              <h3 class="text-sm font-semibold mb-1">三维防撞圆柱与航路走廊硬约束</h3>
+              <p class="text-xs text-[var(--muted-foreground)] mb-3">在每一个原生 <strong>0.05 秒</strong> 物理帧（每个 6 秒控制步含 <strong>120 个审计帧</strong>），任意两机同时满足水平间距 &lt; 5 km 且垂直间距 &lt; 91.44 m 即判碰撞。</p>
+            </div>
+            <svg viewBox="0 0 380 235" class="w-full h-auto my-2" aria-label="3D Separation Cylinder">
+              <rect x="20" y="168" width="340" height="44" rx="8" fill="none" stroke="var(--border)" stroke-dasharray="5 4" stroke-width="1.5"/>
+              <text x="190" y="194" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">航路走廊硬边界：横向偏航 |cross_track| ≤ 20 km（超界即判 Exit）</text>
+              <line x1="25" y1="32" x2="355" y2="32" stroke="var(--border)" stroke-dasharray="2 3"/>
+              <text x="32" y="27" font-size="10" fill="var(--muted-foreground)">FL210 · 21,000 ft (+304.8 m)</text>
+              <line x1="25" y1="68" x2="355" y2="68" stroke="var(--border)" stroke-dasharray="2 3"/>
+              <text x="32" y="63" font-size="10" fill="var(--muted-foreground)">S8.2 Layer 2 (+203.2 m)</text>
+              <line x1="25" y1="104" x2="355" y2="104" stroke="var(--border)" stroke-dasharray="2 3"/>
+              <text x="32" y="99" font-size="10" fill="var(--muted-foreground)">S8.2 Layer 1 (+101.6 m)</text>
+              <line x1="25" y1="140" x2="355" y2="140" stroke="var(--border)" stroke-dasharray="2 3"/>
+              <text x="32" y="135" font-size="10" fill="var(--muted-foreground)">FL200 · 20,000 ft (+0.0 m)</text>
+              <ellipse cx="195" cy="68" rx="74" ry="18" fill="color-mix(in srgb, var(--error) 12%, transparent)" stroke="var(--error)" stroke-width="1.5"/>
+              <rect x="121" y="68" width="148" height="36" fill="color-mix(in srgb, var(--error) 9%, transparent)"/>
+              <line x1="121" y1="68" x2="121" y2="104" stroke="var(--error)" stroke-width="1.5"/>
+              <line x1="269" y1="68" x2="269" y2="104" stroke="var(--error)" stroke-width="1.5"/>
+              <ellipse cx="195" cy="104" rx="74" ry="18" fill="color-mix(in srgb, var(--error) 12%, transparent)" stroke="var(--error)" stroke-width="1.5"/>
+              <circle cx="195" cy="86" r="6" fill="var(--primary)"/>
+              <text x="195" y="128" text-anchor="middle" font-size="11" font-weight="600" fill="var(--primary)">本机 Ego</text>
+              <line x1="195" y1="86" x2="269" y2="86" stroke="var(--error)" stroke-width="1.5"/>
+              <text x="232" y="81" text-anchor="middle" font-size="10" font-weight="600" fill="var(--error)">R = 2.5 km</text>
+              <text x="232" y="98" text-anchor="middle" font-size="9.5" fill="var(--error)">(两机 &lt; 5 km 碰撞)</text>
+              <line x1="286" y1="68" x2="286" y2="104" stroke="var(--warning)" stroke-width="1.8"/>
+              <line x1="281" y1="68" x2="291" y2="68" stroke="var(--warning)" stroke-width="1.5"/>
+              <line x1="281" y1="104" x2="291" y2="104" stroke="var(--warning)" stroke-width="1.5"/>
+              <text x="296" y="84" font-size="10.5" font-weight="600" fill="var(--warning)">Δz &lt; 91.44 m</text>
+              <text x="296" y="98" font-size="10" fill="var(--muted-foreground)">(300 ft 垂直间隔)</text>
+            </svg>
+            <div class="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-[var(--border)]">
+              <div class="p-2 rounded-lg bg-[var(--background)]">
+                <span class="text-[var(--muted-foreground)]">到达 / 感知配置</span>
+                <div class="font-semibold">距目标 &lt; 5 km · 45 km / 150 s</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--background)]">
+                <span class="text-[var(--muted-foreground)]">回合仿真上限</span>
+                <div class="font-semibold">400–500 步 (40–50 min)</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Action Space, Observation & Entry-Gate Metering -->
+          <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+            <h3 class="text-sm font-semibold">状态观测、稀疏单轴动作空间与真实 ATC 入口间隔放行</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="font-semibold text-[var(--primary)] mb-1.5">节点观测（24 维 / 架）</div>
+                <ul class="space-y-1 text-[var(--muted-foreground)] list-disc pl-4">
+                  <li>自身运动学：归一化空速、速度偏差、相对巡航高度、<strong>自动驾驶目标高度 <span class="code-chip">sel_alt</span></strong></li>
+                  <li>导航状态：目标航向误差 <span class="code-chip">sin/cos Δψ</span>、距目标距离、LNAV 开关、<strong>带符号走廊偏航 <span class="code-chip">cross_track</span></strong></li>
+                  <li>包线余量：上下加速余量、上下邻层占用标记、图度/聚集系数/图着色对称破局色</li>
+                </ul>
+              </div>
+              <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="font-semibold text-[var(--primary)] mb-1.5">冲突边观测（18 维 / 对 · 合理感知 45 km / 150 s）</div>
+                <ul class="space-y-1 text-[var(--muted-foreground)] list-disc pl-4">
+                  <li>本机坐标系相对位置 <span class="code-chip">(along, cross, Δz)</span> 与相对速度 <span class="code-chip">(Δv_a, Δv_c, Δv_z)</span></li>
+                  <li>按巡航相对速度 ~400 m/s 计，<strong>45 km / 150 s</strong> 可提供 <strong>&gt;110 s 对头预警</strong> 与 <strong>&gt;170 s 交叉预警</strong></li>
+                  <li>邻机目标高度差、爬升率及 <strong>RSTD 速度禁区上下界</strong>；80 机下保持图邻域稀疏低噪声</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[color-mix(in_srgb,var(--success)_6%,var(--background))] border border-[color-mix(in_srgb,var(--success)_35%,var(--border))] text-xs">
+              <div class="flex items-center justify-between mb-1">
+                <span class="font-semibold text-[var(--success)]">ATC 入口扇区间隔放行（Entry-Gate Spawn Metering · 双引擎统一实现）</span>
+                <span class="px-2 py-0.5 rounded badge-ok font-semibold">根除出厂重叠</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">
+                针对原始仿真器波次刷新直接叠在慢速在飞航迹（如距 <span class="code-chip">DH8D</span> 仅 4.85 km）的物理失真问题，在 <span class="code-chip">Plan A</span> 与 <span class="code-chip">Plan B</span> 同步部署真实空管移交规则：初始静态布机强制 <strong>≥ 8.5 km</strong> 间距；所有 <span class="code-chip">t = 0</span> 及波次进场飞机在同高度带（同时校验当前高度 <span class="code-chip">alt</span> 与自动驾驶目标高度 <span class="code-chip">sel_alt</span>）必须满足 <strong>Haversine 水平间隔 ≥ 8.0 km</strong> 且 <strong>18 s CPA ≥ 6.5 km</strong>，若入口被占则自动顺延 <strong>+6.0 s</strong>（<span class="code-chip">t=0</span> 冲突顺延 +12.0 s）直至满足安全移交条件。
+              </p>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs">
+              <div class="font-semibold text-[var(--foreground)] mb-2">稀疏单轴控制指令（每 6.0 秒决策一次，4 种离散模式 × 连续幅值）</div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                  <div class="font-semibold text-[var(--muted-foreground)]">Mode 0 · HOLD</div>
+                  <div class="mt-0.5 text-[var(--foreground)] font-mono">[0, 0, 0]</div>
+                  <div class="text-[var(--muted-foreground)] mt-0.5">保持现有目标与 LNAV</div>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                  <div class="font-semibold text-[var(--chart-1)]">Mode 1 · 调速</div>
+                  <div class="mt-0.5 text-[var(--foreground)] font-mono">ΔCAS ∈ ±4.5 kt</div>
+                  <div class="text-[var(--muted-foreground)] mt-0.5">单步微调表速，成本最低</div>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                  <div class="font-semibold text-[var(--chart-2)]">Mode 2 · 改高</div>
+                  <div class="mt-0.5 text-[var(--foreground)] font-mono">ΔAlt ∈ ±300 ft</div>
+                  <div class="text-[var(--muted-foreground)] mt-0.5">垂直跨层（4 层正交格点）</div>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                  <div class="font-semibold text-[var(--chart-3)]">Mode 3 · 转向</div>
+                  <div class="mt-0.5 text-[var(--foreground)] font-mono">ΔHdg ∈ ±5°</div>
+                  <div class="text-[var(--muted-foreground)] mt-0.5">死区 0.25°；饱和时逃逸</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 3: 18 SCENARIOS & 9 FLEET EXPLORER -->
+      <section id="sec-scenarios" class="space-y-5">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 03 · 18 Airspace Topologies &amp; 9 ICAO Fleet</span>
+            <h2 class="text-xl font-bold mt-0.5">18 类对称/非对称随机空域交互可视化与 9 种真实民航机型</h2>
+          </div>
+          <div class="flex flex-wrap gap-1.5 text-xs">
+            <span class="px-2 py-0.5 rounded badge-pri">6 锁定 Dev 场景</span>
+            <span class="px-2 py-0.5 rounded badge-ok">9 扩展结构场景</span>
+            <span class="px-2 py-0.5 rounded badge-warn">3 非对称随机真实空域（含盲测）</span>
+          </div>
+        </div>
+
+        <!-- Interactive Scenario Canvas Explorer -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-5 flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold">选择场景查看航路拓扑动画（共 18 类）</h3>
+              <button id="toggle-anim-btn" class="text-xs px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] cursor-pointer">暂停 / 播放</button>
+            </div>
+            <div class="text-xs font-semibold text-[var(--success)] mt-1 mb-1.5">新增非对称随机真实空域（3 类，去对称防过拟合核心）</div>
+            <div id="scen-btns-rand" class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 mb-3"></div>
+            <div class="text-xs font-semibold text-[var(--muted-foreground)] mb-1.5">标准锁定 Dev 基础家族（6 类）</div>
+            <div id="scen-btns-core" class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mb-3"></div>
+            <div class="text-xs font-semibold text-[var(--muted-foreground)] mb-1.5">扩展结构化复杂空域（9 类）</div>
+            <div id="scen-btns-ext" class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 mb-3"></div>
+            <div id="scen-detail" class="mt-auto p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1.5"></div>
+          </div>
+
+          <div class="lg:col-span-7 flex flex-col">
+            <div class="flex items-center justify-between text-xs mb-2">
+              <span id="canvas-title" class="font-semibold text-[var(--foreground)]"></span>
+              <span id="canvas-meta" class="font-mono text-[var(--muted-foreground)]"></span>
+            </div>
+            <div class="relative rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden">
+              <canvas id="scenario-canvas" width="620" height="400" class="w-full h-auto block"></canvas>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] mt-2">
+              <span>提示：蓝/绿/橙/紫代表不同高度层或快慢机群，红色虚线圆表示冲突热点或非对称枢纽/终端定位点。</span>
+              <span class="font-mono">战术感知：45 km / 150 s · 扇区半宽：150–200 km</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 9 Aircraft Specs & Real-Airspace Mixture -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-8 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 class="text-sm font-semibold">9 种真实民航机型动力学参数（BlueSky ICAO XML 精确对齐）</h3>
+              <span class="text-xs text-[var(--muted-foreground)]">速度跨度 192–292 kt（1.52×），爬升率跨度 5.60–9.00 m/s</span>
+            </div>
+            <div class="table-wrap">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-2 pr-3">ICAO 机型</th>
+                    <th class="py-2 pr-3">类别</th>
+                    <th class="py-2 pr-3">巡航 CAS (kt)</th>
+                    <th class="py-2 pr-3">速度范围</th>
+                    <th class="py-2 pr-3">加减速 (m/s²)</th>
+                    <th class="py-2 pr-3">默认爬升 (m/s)</th>
+                    <th class="py-2 pr-3">坡度 (°)</th>
+                    <th class="py-2">训练/盲测角色</th>
+                  </tr>
+                </thead>
+                <tbody id="fleet-tbody" class="divide-y border-[var(--border)] tabular-nums"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="lg:col-span-4 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col justify-between space-y-4">
+            <div>
+              <h3 class="text-sm font-semibold mb-2">真实空域防过拟合课程与五层评测隔离</h3>
+              <div class="space-y-2.5 text-xs">
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--primary)]">
+                  <div class="font-semibold text-[var(--primary)]">v9.0 训练课程：<span class="code-chip">real_airspace_mixture</span></div>
+                  <p class="text-[var(--muted-foreground)] mt-1">
+                    <strong>40%</strong> <span class="code-chip">random_free_flight</span> + <strong>25%</strong> <span class="code-chip">asymmetric_multi_hub</span> + <strong>35%</strong> <span class="code-chip">universal_mixture</span>，高密度 <strong>40 机</strong> 课程 + <strong>45 km / 150 s</strong>（含 25% <span class="code-chip">20 km / 120 s</span> 多尺度增强），<strong>严格剔除 <span class="code-chip">terminal_mixed_flow</span> 与 <span class="code-chip">0B744</span></strong>。
+                  </p>
+                </div>
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                  <div class="font-semibold text-[var(--foreground)]">Tier-1 · 锁定 Dev（720 架次）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">种子 <span class="code-chip">61231–61235</span> &amp; <span class="code-chip">75121–75125</span>，检验基础回归与纯 RL 增益。</p>
+                </div>
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                  <div class="font-semibold text-[var(--foreground)]">Tier-2 / 2B · 结构压力与盲测 OOD（91001–91003）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">30 机复合扇区、20 机全异构、36 机超密盲测、24 机 <strong>100% 未见 0B744</strong> 重型四发。</p>
+                </div>
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--success)]">
+                  <div class="font-semibold text-[var(--success)]">Tier-2C · 高密度非对称随机异构阶梯（95001–95003）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5"><strong>36 → 50 → 64 → 80 架次/场景</strong>，<span class="code-chip">mixed_full</span> 全异构含 <strong>0B744</strong> + <strong>100% 盲测 <span class="code-chip">terminal_mixed_flow</span></strong>！</p>
+                </div>
+                <div class="p-3 rounded-xl border border-dashed border-[var(--warning)] bg-[var(--background)]">
+                  <div class="font-semibold text-[var(--warning)]">Tier-3 · 正式 Holdout（12001–12005）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">全程严格封存未触碰，留待最终论文定稿一次性解封。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: ARCHITECTURE & S8.5 SAFETY SHIELD -->
+      <section id="sec-architecture" class="space-y-5">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 04 · Model &amp; S8.5 Zero-Collision Safety Architecture</span>
+          <h2 class="text-xl font-bold mt-0.5">v5 精确镜像等变 GraphFormer（6.04M）+ S8.1–S8.5 零碰撞与边界防护体系</h2>
+        </div>
+
+        <!-- End-to-End Pipeline SVG -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 overflow-x-auto">
+          <h3 class="text-sm font-semibold mb-3">端到端去中心化安全闭环（ATC 入口放行 → 45 km 冲突图 → v5 等变策略 → S8.5 多级护盾 → BlueSky 0.05 s 原生审计）</h3>
+          <svg viewBox="0 0 980 250" class="w-full min-w-[760px] h-auto" aria-label="Geo-ADMM-RL S8.5 Pipeline">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"/>
+              </marker>
+              <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"/>
+              </marker>
+              <marker id="arr-s" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--success)"/>
+              </marker>
+            </defs>
+
+            <!-- Box 1: Observation & Entry Metering -->
+            <rect x="8" y="46" width="160" height="145" rx="12" fill="var(--background)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="88" y="68" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--foreground)">1. 入口放行与冲突图</text>
+            <text x="88" y="88" text-anchor="middle" font-size="10" fill="var(--success)">ATC ≥8km / 18s CPA≥6.5km</text>
+            <text x="88" y="106" text-anchor="middle" font-size="10" fill="var(--muted-foreground)">战术感知 45 km / 150 s</text>
+            <text x="88" y="124" text-anchor="middle" font-size="10" fill="var(--muted-foreground)">Nodes: [N, 24] · Edges: [N,N,18]</text>
+            <text x="88" y="144" text-anchor="middle" font-size="10" fill="var(--primary)">3 组尺度不变物理上下文</text>
+            <text x="88" y="160" text-anchor="middle" font-size="10" fill="var(--primary)">(29v + 24h + 24m 机动净空)</text>
+            <text x="88" y="178" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground)">最高支持 80+ 架次稀疏图</text>
+
+            <line x1="168" y1="118" x2="204" y2="118" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arr-p)"/>
+
+            <!-- Box 2: v5 Equivariant Actor -->
+            <rect x="206" y="28" width="212" height="182" rx="12" fill="color-mix(in srgb, var(--primary) 7%, var(--background))" stroke="var(--primary)" stroke-width="1.8"/>
+            <text x="312" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="var(--primary)">2. v5 等变 Actor (6.04M)</text>
+            <rect x="220" y="61" width="184" height="27" rx="6" fill="var(--card)" stroke="var(--border)"/>
+            <text x="312" y="79" text-anchor="middle" font-size="10.2" fill="var(--foreground)">双通道镜像前向 (X 与 Mirror(X))</text>
+            <rect x="220" y="95" width="184" height="36" rx="6" fill="var(--card)" stroke="var(--border)"/>
+            <text x="312" y="110" text-anchor="middle" font-size="10.2" fill="var(--foreground)">4层 Spatial-Global GraphFormer</text>
+            <text x="312" y="123" text-anchor="middle" font-size="9.3" fill="var(--muted-foreground)">边偏置局部注意力 + 连续空间全局注意力</text>
+            <rect x="220" y="138" width="184" height="60" rx="6" fill="var(--card)" stroke="var(--border)"/>
+            <text x="312" y="154" text-anchor="middle" font-size="10.2" font-weight="600" fill="var(--foreground)">精确偶/奇对称融合输出</text>
+            <text x="312" y="169" text-anchor="middle" font-size="9.8" fill="var(--muted-foreground)">动作提案: (mode, Δv, Δz, Δψ)</text>
+            <text x="312" y="184" text-anchor="middle" font-size="9.8" fill="var(--primary)">ADMM 热启动: (dual, ρ, mobility)</text>
+
+            <!-- Split Arrows -->
+            <path d="M 418 82 L 466 60" stroke="var(--success)" stroke-width="1.8" fill="none" marker-end="url(#arr-s)"/>
+            <path d="M 418 152 L 466 178" stroke="var(--muted-foreground)" stroke-width="1.8" fill="none" marker-end="url(#arr)"/>
+            <text x="442" y="50" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--success)">通信拍 12s</text>
+            <text x="442" y="198" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--muted-foreground)">间隙拍 6s</text>
+
+            <!-- Box 3A: ADMM + S8.5 Shield -->
+            <rect x="470" y="12" width="294" height="106" rx="12" fill="color-mix(in srgb, var(--success) 7%, var(--background))" stroke="var(--success)" stroke-width="1.6"/>
+            <text x="617" y="31" text-anchor="middle" font-size="11.2" font-weight="700" fill="var(--success)">3A. 通信拍：Geo-ADMM + S8.1–S8.5 护盾</text>
+            <text x="482" y="49" font-size="10" fill="var(--foreground)">• S8.1 +220 m 球面大地安全裕度 (R_h_safe = 5,220 m)</text>
+            <text x="482" y="65" font-size="10" fill="var(--foreground)">• S8.2 4层正交垂直格点 {0, 101.6, 203.2, 304.8} m (rounds=6)</text>
+            <text x="482" y="81" font-size="10" fill="var(--foreground)">• S8.3 106 候选镜像等变 3D 紧急逃逸 (4.5s 坡度, 28s 前瞻)</text>
+            <text x="482" y="97" font-size="10" fill="var(--success)">• S8.5 走廊边界防护 (43候选 + &gt;40° 最短弧过点回正)</text>
+            <text x="482" y="111" font-size="9.5" fill="var(--muted-foreground)">  全链路规划失败 pf = 0，保持 Mirror = 0.0 精确等变</text>
+
+            <!-- Box 3B: Gap-MPC + S8.5 -->
+            <rect x="470" y="130" width="294" height="106" rx="12" fill="var(--background)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="617" y="149" text-anchor="middle" font-size="11.2" font-weight="700" fill="var(--foreground)">3B. 间隙拍：被动 ADS-B Gap-MPC + S8.5</text>
+            <text x="482" y="167" font-size="10" fill="var(--muted-foreground)">• 零机间通信，仅凭被动 ADS-B 速度/高度/航向预测</text>
+            <text x="482" y="183" font-size="10" fill="var(--muted-foreground)">• S8.1 +220 m 规划裕度 + S8.2 4 层与 ±0.28/±0.52 微调</text>
+            <text x="482" y="199" font-size="10" fill="var(--muted-foreground)">• S8.3 最差水平进展抗震荡 (0.85·max + 0.15·sum)</text>
+            <text x="482" y="215" font-size="10" fill="var(--muted-foreground)">• S8.5 间隙拍同步防越界：|ct|≥0.55 提前回中 + 临墙回拉</text>
+            <text x="482" y="229" font-size="9.5" fill="var(--muted-foreground)">  审计口径严格锁定标称 5,000 m，绝不放宽检测</text>
+
+            <!-- Merge to Box 4 -->
+            <path d="M 764 65 L 806 104" stroke="var(--success)" stroke-width="1.8" fill="none" marker-end="url(#arr-s)"/>
+            <path d="M 764 182 L 806 142" stroke="var(--muted-foreground)" stroke-width="1.8" fill="none" marker-end="url(#arr)"/>
+
+            <rect x="809" y="64" width="162" height="118" rx="12" fill="var(--background)" stroke="var(--border)" stroke-width="1.6"/>
+            <text x="890" y="86" text-anchor="middle" font-size="12" font-weight="700" fill="var(--foreground)">4. BlueSky 原生审计</text>
+            <text x="890" y="106" text-anchor="middle" font-size="10.2" fill="var(--muted-foreground)">120 × 0.05 s 物理积分</text>
+            <text x="890" y="124" text-anchor="middle" font-size="10.2" fill="var(--muted-foreground)">9 机型 ICAO XML 动力学</text>
+            <text x="890" y="142" text-anchor="middle" font-size="10.2" fill="var(--error)">逐帧圆柱 5km/300ft 审计</text>
+            <text x="890" y="160" text-anchor="middle" font-size="10.2" fill="var(--success)">10 项全量 0 / 4,170 零碰</text>
+            <text x="890" y="174" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground)">Mirror = 0.0 精确验证</text>
+          </svg>
+        </div>
+
+        <!-- 4 Root Causes + S8.5 Evolution Table -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-3">
+            <h3 class="text-sm font-semibold">四类物理失效根因诊断与逐一清零机理</h3>
+            <div class="space-y-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="flex justify-between font-semibold"><span>根因 ① 球面大地投影误差（+115 m 偏差）</span><span class="text-[var(--success)]">S8.1 修复</span></div>
+                <p class="text-[var(--muted-foreground)] mt-1">在 200 km 大扇区上，切平面欧氏距离较真实球面 Haversine 在 5 km 处高估约 +115 m，导致贴边擦碰。<strong>S8.1</strong> 在规划与护盾全链路引入 <span class="code-chip">+220 m</span> 球面安全裕度（<span class="code-chip">R_h_safe = 5,220 m</span>），审计仍严格锁死 5,000 m。</p>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="flex justify-between font-semibold"><span>根因 ② 1,000 ft 带内垂直拥堵与航向震荡</span><span class="text-[var(--success)]">S8.2 / S8.3 修复</span></div>
+                <p class="text-[var(--muted-foreground)] mt-1">原 3 层离散分配无法充分利用 304.8 m 高度带。<strong>S8.2</strong> 构建 <span class="code-chip">{0, 101.6, 203.2, 304.8} m</span> 四层正交格点（每层间隔 101.6 m &gt; 91.44 m）+ ±32 m 微调；<strong>S8.3</strong> 提供 106 候选镜像等变 3D 紧急逃逸与最差水平进展防震荡约束。</p>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="flex justify-between font-semibold"><span>根因 ③ 仿真器波次刷新点重叠</span><span class="text-[var(--success)]">Entry-Gate 修复</span></div>
+                <p class="text-[var(--muted-foreground)] mt-1">波次生成未检在空慢速机（如 <span class="code-chip">DH8D</span>），曾出现新机在 4.85 km / 1.47 s 处直接“空降撞机”。<strong>ATC 入口扇区间隔放行</strong>在双引擎入口校验 ≥8.0 km 间距与 ≥6.5 km 18 s CPA，彻底根除不可控出厂碰撞。</p>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+                <div class="flex justify-between font-semibold"><span>根因 ④ 航点过点（&gt;90°）线性偏航符号翻转</span><span class="text-[var(--success)]">S8.5 修复</span></div>
+                <p class="text-[var(--muted-foreground)] mt-1">躲避密集冲突后若航向误差超 90°，小角度偏航公式符号反转反而将飞机推向走廊墙。<strong>S8.5</strong> 在 <span class="code-chip">|hdg_err| &gt; 40°</span> 时切换精确镜像等变最短弧朝向目标点，并配合 43 候选走廊防护（如 50 机 <span class="code-chip">merge_funnel</span> 即由越界跃升至 50/50 = 100%）。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-3">
+            <h3 class="text-sm font-semibold">安全护盾跨代演进：Frozen vs S6.2 vs S8.5（当前最优）</h3>
+            <div class="table-wrap">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-2 pr-2">能力维度</th>
+                    <th class="py-2 pr-2">Frozen (门禁)</th>
+                    <th class="py-2 pr-2">S6.2</th>
+                    <th class="py-2 text-[var(--success)]">S8.5 + Entry-Gate</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y border-[var(--border)] text-[var(--muted-foreground)]">
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">球面大地水平裕度</td>
+                    <td class="py-2 pr-2">0 m (5,000 m)</td>
+                    <td class="py-2 pr-2">0 m</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">✓ S8.1 +220 m (5,220 m)</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">1,000 ft 垂直容量</td>
+                    <td class="py-2 pr-2">3 层 + 3机层搜</td>
+                    <td class="py-2 pr-2">3 层 + 3机层搜</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">✓ S8.2 4 层 101.6 m (r=6)</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">多机饱和 3D 紧急逃逸</td>
+                    <td class="py-2 pr-2">✗</td>
+                    <td class="py-2 pr-2">纯水平 65s/150s</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">✓ S8.3 106 候选 3D 联合逃逸</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">走廊边界与过点防越界</td>
+                    <td class="py-2 pr-2">projected ≥ 1.0</td>
+                    <td class="py-2 pr-2">字典序偏好</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">✓ S8.5 43 候选 + &gt;40° 最短弧</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">入口波次间隔放行</td>
+                    <td class="py-2 pr-2">✗</td>
+                    <td class="py-2 pr-2">✗</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">✓ ≥8.0 km / 18s CPA ≥6.5 km</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">11项基线对比碰撞数</td>
+                    <td class="py-2 pr-2">高密饱和失效</td>
+                    <td class="py-2 pr-2 text-[var(--error)]">38 碰撞 (pf=70)</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">0 / 4,170 碰撞 (pf=0)</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2 pr-2 font-medium text-[var(--foreground)]">512-State 镜像等变性</td>
+                    <td class="py-2 pr-2">0.0</td>
+                    <td class="py-2 pr-2">0.0</td>
+                    <td class="py-2 text-[var(--success)] font-semibold">0.0 (精确对称表验证)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+              <strong class="text-[var(--foreground)]">公平同测原则：</strong>S8.5 与 Entry-Gate 同样公平施加在旧基线 <span class="code-chip">v6.1a@8k</span> 上做严格对照。实验表明：护盾使全系碰撞骤降，而 <strong>RL 策略质量依然决定系统上线</strong>——在 4,170 架次同盾对比中，<span class="code-chip">v6.1a@8k+S8.5</span> 仍有 4 次碰撞（36 机盲测与 50 机终端盲测各 2 次），而 <span class="code-chip">v9.0-Soup-50-50+S8.5</span> 达成 <strong>0 / 4,170 严格零碰撞</strong>！
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: TRAINING PARADIGM & V8/V9 EVOLUTION -->
+      <section id="sec-training" class="space-y-5">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 05 · Training Paradigm, Axis-Decoupled Decongestion &amp; Evolution</span>
+          <h2 class="text-xl font-bold mt-0.5">双引擎训练范式、8 项协同损失函数与 v1 → v9.0 跨代演进</h2>
+        </div>
+
+        <!-- Dual Engine Explanation -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold text-[var(--primary)]">训练引擎：Plan B（单卡 RTX 4090 向量化物理）</h3>
+              <span class="text-xs font-mono px-2 py-0.5 rounded badge-pri">224–256 envs × 36–40 ac</span>
+            </div>
+            <p class="text-xs text-[var(--muted-foreground)]">
+              在单张 <strong>RTX 4090 GPU</strong> 上以 FP64 向量化并行仿真 <strong>224–256 个高密空域（36–40 架/场景）</strong>，按 <span class="code-chip">mixed_curriculum</span> 为每机赋予真实 ICAO 动力学，并提高无护盾裸跑比例至 <strong>42%（v8.0）–45%（v9.0）</strong>：护盾轨道提供 S8 影子教师与安全探索，裸跑轨道暴露真实碰撞后果训练原始碰撞评论家与轴解耦上游疏导。单轮 6k–10k 更新仅需 <strong>57–81 分钟</strong>。
+            </p>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold text-[var(--success)]">审计引擎：Plan A（BlueSky 原生 0.05 s 逐帧验证）</h3>
+              <span class="text-xs font-mono px-2 py-0.5 rounded badge-ok">100% 训测分离</span>
+            </div>
+            <p class="text-xs text-[var(--muted-foreground)]">
+              所有核心结论均在独立多进程 <strong>BlueSky 原生 0.05 s 仿真器</strong>上得出，同步报告 <strong>Pure RL 裸奔（<span class="code-chip">admm-k=0</span>）+ 冻结护盾门禁 + S8.5 系统护盾 + 权威 4-Case Critic Q + 512-State Mirror</strong>。任何张量近似误差或策略退化都会在原生 0.05 s 审计中立即暴露。
+            </p>
+          </div>
+        </div>
+
+        <!-- 8-Term Loss Anatomy -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h3 class="text-sm font-semibold">v8.0 / v9.0 协同多目标 Actor-Critic 8 项损失解剖（点击卡片查看公式与机理）</h3>
+            <span class="text-xs text-[var(--muted-foreground)]">v8.0 轴解耦上游疏导 + v9.0 真实空域锚定防过拟合</span>
+          </div>
+          <div id="loss-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs"></div>
+          <div id="loss-detail" class="mt-4 p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs"></div>
+        </div>
+
+        <!-- Cross-Generation Collision Drop Curve & Version Timeline -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold">跨代碰撞压缩曲线（纯 RL Dev Raw &amp; 护盾系统演化）</h3>
+              <span class="text-xs text-[var(--muted-foreground)]">Dev 720ac 裸奔 292 → 24（12.2× 下降）；护盾 38 → 0</span>
+            </div>
+            <div id="evolution-curve-svg" class="w-full"></div>
+            <div class="grid grid-cols-3 gap-2 mt-3 text-xs text-center">
+              <div class="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">纯 RL Dev 720ac 碰撞</div>
+                <div class="font-bold tabular-nums text-[var(--primary)]">292 → 54 → 24</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">50ac 非对称异构 Raw</div>
+                <div class="font-bold tabular-nums text-[var(--primary)]">32 → 12 (-62.5%)</div>
+              </div>
+              <div class="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">系统受保护 4,170ac 碰撞</div>
+                <div class="font-bold tabular-nums text-[var(--success)]">38 → 4 → 0 (100%)</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
+            <h3 class="text-sm font-semibold mb-3">项目完整迭代脉络（v1 → v9.0-Soup + S8.5）</h3>
+            <ol class="relative border-l border-[var(--border)] ml-2 space-y-3 text-xs">
+              <li class="pl-4">
+                <span class="absolute -left-1.5 w-3 h-3 rounded-full bg-[var(--muted-foreground)]"></span>
+                <div class="font-semibold">v1.1 → v4.11c（基础架构与 50 km 全局注意力）</div>
+                <p class="text-[var(--muted-foreground)]">Dev Raw 碰撞 292 → 140（到达率 59% → 80.56%），冻结门禁全项首次通过。</p>
+              </li>
+              <li class="pl-4">
+                <span class="absolute -left-1.5 w-3 h-3 rounded-full bg-[var(--chart-1)]"></span>
+                <div class="font-semibold">v5.1a → v6.1a@8k + S6.2（机动净空 + 9 机型课程）</div>
+                <p class="text-[var(--muted-foreground)]">引入 24 维尺度不变机动净空与 9 ICAO 机队；Dev Raw 降至 54 碰撞（92.36%），但 30–36 机护盾仍有 38 碰撞。</p>
+              </li>
+              <li class="pl-4">
+                <span class="absolute -left-1.5 w-3 h-3 rounded-full bg-[var(--chart-2)]"></span>
+                <div class="font-semibold">S8 护盾升级（S8.1–S8.5 + ATC 入口放行）</div>
+                <p class="text-[var(--muted-foreground)]">11 项压力/盲测基线碰撞由 38 (S6.2) → 12 (S7) → 4 (S8) → <strong>0 (S8.5 + 入口放行)</strong>，pf 由 70 清零。</p>
+              </li>
+              <li class="pl-4">
+                <span class="absolute -left-1.5 w-3 h-3 rounded-full bg-[var(--primary)]"></span>
+                <div class="font-semibold text-[var(--primary)]">v8.0@2k（轴解耦上游疏导 + 36 机 S8 蒸馏）</div>
+                <p class="text-[var(--muted-foreground)]"><strong>纯 RL 零护盾绝对冠军</strong>：4 单元 1,494 架次碰撞 <strong>108 → 48 (-55.6%)</strong>；50 机非对称随机异构碰撞 <strong>-62.5%</strong>；Critic Q <strong>8/8 全正</strong>（crossing6-120 强 9.6×）。</p>
+              </li>
+              <li class="pl-4">
+                <span class="absolute -left-1.5 w-3 h-3 rounded-full bg-[var(--success)]"></span>
+                <div class="font-semibold text-[var(--success)]">v9.0@1.5k / v9.0-Soup-50-50 + S8.5（当前部署冠军）</div>
+                <p class="text-[var(--muted-foreground)]">在 40 机真实非对称空域与 45 km/150 s 合理感知下精调并与 v8.0@2k 融合：全量 10 项（12–80 架次）达成 <strong>0 / 4,170 零碰撞、pf = 0</strong>，动作代价大幅回落至 12–22。</p>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: INTERACTIVE 14-CELL BENCHMARK DASHBOARD -->
+      <section id="sec-results" class="space-y-5">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 06 · ExpG 14-Cell Interactive Benchmark Dashboard</span>
+            <h2 class="text-xl font-bold mt-0.5">全量 14 项压力与 80 架次随机异构评测交互仪表盘（共 5,664 架次）</h2>
+          </div>
+          <span class="text-xs text-[var(--muted-foreground)]">BlueSky 0.05 s 原生审计 · 点击切换场景组与指标</span>
+        </div>
+
+        <!-- Interactive Chart Card -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
+            <div class="flex flex-wrap gap-1.5 text-xs" id="chart-suite-tabs">
+              <button data-suite="raw_4cell" class="pill-btn active px-3 py-1.5 rounded-lg border border-[var(--border)] cursor-pointer font-medium">纯 RL 零护盾 4 项 (1,494ac)</button>
+              <button data-suite="raw_50ac_topo" class="pill-btn px-3 py-1.5 rounded-lg border border-[var(--border)] cursor-pointer font-medium">50ac 非对称纯 RL 分拓扑</button>
+              <button data-suite="s85_classic" class="pill-btn px-3 py-1.5 rounded-lg border border-[var(--border)] cursor-pointer font-medium">经典 &amp; 盲测 OOD (S8.5)</button>
+              <button data-suite="s85_rand_ladder" class="pill-btn px-3 py-1.5 rounded-lg border border-[var(--border)] cursor-pointer font-medium">36 → 80ac 随机异构阶梯 (S8.5)</button>
+            </div>
+            <div class="flex items-center gap-1.5 text-xs" id="chart-metric-tabs">
+              <span class="text-[var(--muted-foreground)]">指标：</span>
+              <button data-metric="cf" class="pill-btn active px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">无碰率 %</button>
+              <button data-metric="arr" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">到达率 %</button>
+              <button data-metric="col" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">碰撞数 (低优)</button>
+              <button data-metric="cost" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">动作代价 (低优)</button>
+            </div>
+          </div>
+
+          <!-- Legend -->
+          <div class="flex flex-wrap items-center gap-4 text-xs">
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm inline-block" style="background:var(--chart-4)"></span>v6.1a@8k（上一代基线）</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm inline-block" style="background:var(--primary)"></span><strong>v8.0@2k（纯 RL 裸奔 &amp; Q 8/8 冠军）</strong></span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded-sm inline-block" style="background:var(--success)"></span><strong>v9.0-Soup-50-50（0 / 4,170 零碰撞部署冠军）</strong></span>
+          </div>
+
+          <div id="interactive-bar-chart" class="space-y-4 pt-1"></div>
+          <div id="chart-takeaway" class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]"></div>
+        </div>
+
+        <!-- Complete 14-Cell Filterable Table -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold">最终 ExpG 14 项全量基准明细表（每行含 到达率 / 碰撞 c / 越界 e / 超时 u / pf / 动作代价）</h3>
+            <div class="flex flex-wrap gap-1.5 text-xs" id="table-filter-btns">
+              <button data-filter="all" class="pill-btn active px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">全部 14 项</button>
+              <button data-filter="raw" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">纯 RL 裸奔 (4项)</button>
+              <button data-filter="classic" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">经典 &amp; 盲测 S8.5 (6项)</button>
+              <button data-filter="rand" class="pill-btn px-2.5 py-1 rounded-md border border-[var(--border)] cursor-pointer">36–80ac 随机异构 S8.5 (4项)</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                  <th class="py-2 pr-3">测试单元 (Cell)</th>
+                  <th class="py-2 pr-3">规模 / 模式</th>
+                  <th class="py-2 pr-3">v6.1a@8k（基线）</th>
+                  <th class="py-2 pr-3 text-[var(--primary)]">v8.0@2k（纯 RL 冠军）</th>
+                  <th class="py-2 text-[var(--success)]">v9.0-Soup-50-50（零碰冠军）</th>
+                </tr>
+              </thead>
+              <tbody id="full-results-tbody" class="divide-y border-[var(--border)] tabular-nums"></tbody>
+            </table>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] pt-1">
+            注：<span class="code-chip">rand_50ac_mixed_s85</span> 中三套模型共同出现的 <span class="code-chip">u=7–8</span> 均来自 <span class="code-chip">asymmetric_multi_hub</span> 慢速涡桨 <span class="code-chip">DH8D</span> 触及 <span class="code-chip">max_steps=400</span>（40 分钟）时钟截断，非冲突或死锁；同批 <span class="code-chip">random_free_flight</span> 与盲测 <span class="code-chip">terminal_mixed_flow</span> 均 <strong>150/150 (100%)</strong>，且 80 架次给足 50 分钟上限时三模型全部 <strong>720/720 (100%)</strong> 到达。
+          </p>
+        </div>
+      </section>
+
+      <!-- SECTION 7: ANTI-HACK AUDIT & 80-AIRCRAFT SPACE-TIME DENSITY -->
+      <section id="sec-antihack" class="space-y-5">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 07 · Anti-Hack Verification &amp; Space-Time Conflict Density Audit</span>
+          <h2 class="text-xl font-bold mt-0.5">反 Hack 四维硬审计与 80 架次时空冲突密度实测核验</h2>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Anti-Hack Checklist -->
+          <div class="lg:col-span-6 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-3">
+            <h3 class="text-sm font-semibold">防 Hack / 防过拟合四维硬核审计</h3>
+            <div class="space-y-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-start gap-3">
+                <span class="px-2 py-0.5 rounded font-semibold badge-ok shrink-0">PASS</span>
+                <div>
+                  <div class="font-semibold">物理阈值、冻结审计与 Holdout 零篡改</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">原生碰撞半径 <span class="code-chip">5,000 m / 91.44 m / 20 km / 0.05 s</span> 一行未改；<strong>128/128</strong> 几何与物理单元测试全部通过；正式 Holdout <span class="code-chip">12001–12005</span> 全程 100% 封存。</p>
+                </div>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-start gap-3">
+                <span class="px-2 py-0.5 rounded font-semibold badge-ok shrink-0">PASS</span>
+                <div>
+                  <div class="font-semibold">512-State 精确等变（0.0）&amp; 权威 Critic Q（8/8 全正）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5"><span class="code-chip">v8.0@2k</span> 在 4 个权威反事实碰撞案例上实现 <strong>8/8 全正</strong>（<span class="code-chip">crossing4-120: +17.65/+16.92</span>, <span class="code-chip">crossing6-120: +3.89/+2.96</span> [较 v6.1a 强 9.6×], <span class="code-chip">crossing6-60: +3.44/+6.33</span>, <span class="code-chip">crossing6-30: +1.91/+5.33</span>）；<span class="code-chip">v9.0@6k</span> 同样 8/8 全正；所有模型及 S8.5 镜像误差精确 <strong>0.0</strong>。</p>
+                </div>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-start gap-3">
+                <span class="px-2 py-0.5 rounded font-semibold badge-ok shrink-0">PASS</span>
+                <div>
+                  <div class="font-semibold">双维度严格盲测（未见拓扑 + 未见机型 + 未见种子）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">重型四发 <strong>0B744</strong> 与终端混流拓扑 <strong>terminal_mixed_flow</strong> 全程不进训练集；在盲测种子 <span class="code-chip">95001–95003</span>（36–80 ac 共 <strong>690 架次</strong>）上，<span class="code-chip">v8.0@2k+S8.5</span> 与 <span class="code-chip">v9.0-Soup+S8.5</span> 均达成 <strong>690 / 690 (100.00%, c=0, e=0, u=0)</strong>。</p>
+                </div>
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-start gap-3">
+                <span class="px-2 py-0.5 rounded font-semibold badge-ok shrink-0">PASS</span>
+                <div>
+                  <div class="font-semibold">绝非单靠护盾兜底（纯 RL 裸奔同步跃升）</div>
+                  <p class="text-[var(--muted-foreground)] mt-0.5">关闭全部护盾（<span class="code-chip">admm-k=0</span>）后，<span class="code-chip">v8.0@2k</span> 在 50 机非对称随机异构空域中将碰撞直降 <strong>62.5%</strong>（<span class="code-chip">random_free_flight</span> 降 7×、盲测 <span class="code-chip">terminal_mixed_flow</span> 降 2.5×），证明策略本身具备强泛化提前疏导能力。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 80-Aircraft Space-Time Conflict Density Proof -->
+          <div class="lg:col-span-6 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col justify-between space-y-4">
+            <div>
+              <h3 class="text-sm font-semibold mb-1">80 架次高密度空域时空冲突强度实测（种子 95001–95003）</h3>
+              <p class="text-xs text-[var(--muted-foreground)] mb-3">基于 BlueSky 航路生成器的精确运动学统计（外边界 400×400 km，垂直仅 <strong>1,000 ft = 304.8 m</strong> 单高度层厚度）：</p>
+              <div class="table-wrap">
+                <table class="w-full text-xs text-left border-collapse tabular-nums">
+                  <thead>
+                    <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                      <th class="py-1.5 pr-2">场景配置</th>
+                      <th class="py-1.5 pr-2">进场窗 / 峰值在空</th>
+                      <th class="py-1.5 pr-2">冲突时间窗</th>
+                      <th class="py-1.5 pr-2">冲突半径 P50/P90</th>
+                      <th class="py-1.5">无避碰自然冲突</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y border-[var(--border)] text-[var(--muted-foreground)]">
+                    <tr>
+                      <td class="py-2 pr-2 font-medium text-[var(--foreground)]">80ac 自由飞行</td>
+                      <td class="py-2 pr-2">0–5.9m / <strong class="text-[var(--foreground)]">80架</strong></td>
+                      <td class="py-2 pr-2">2.1–23.9m (21.7m)</td>
+                      <td class="py-2 pr-2">60 / 97 km</td>
+                      <td class="py-2 text-[var(--error)] font-semibold">88.0 对 (涉67架)</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2 pr-2 font-medium text-[var(--foreground)]">80ac 非对称多枢纽</td>
+                      <td class="py-2 pr-2">0–5.8m / <strong class="text-[var(--foreground)]">80架</strong></td>
+                      <td class="py-2 pr-2">0.9–26.9m (26.0m)</td>
+                      <td class="py-2 pr-2">48 / 72 km</td>
+                      <td class="py-2 text-[var(--error)] font-semibold">148.0 对 (涉73架)</td>
+                    </tr>
+                    <tr>
+                      <td class="py-2 pr-2 font-medium text-[var(--primary)]">80ac 终端混流(盲测)</td>
+                      <td class="py-2 pr-2">0–6.0m / <strong class="text-[var(--foreground)]">79架</strong></td>
+                      <td class="py-2 pr-2">1.6–26.5m (24.9m)</td>
+                      <td class="py-2 pr-2">35 / 107 km</td>
+                      <td class="py-2 text-[var(--error)] font-semibold">92.7 对 (涉60架)</td>
+                    </tr>
+                    <tr class="bg-[var(--background)]">
+                      <td class="py-2 pr-2 font-medium">对比 36ac crossing6</td>
+                      <td class="py-2 pr-2">0–5.8m / 36架</td>
+                      <td class="py-2 pr-2">7.1–18.2m (11.1m)</td>
+                      <td class="py-2 pr-2">6.6 / 18.6 km</td>
+                      <td class="py-2">87.3 对 (涉35架)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] space-y-1.5">
+              <div><strong class="text-[var(--foreground)]">等效空间密度结论：</strong>80 架全部压在约 210×210 km × 1,000 ft 有效活动区，等效瞬时密度约 <strong>18 架 / 万 km² / 单 1,000 ft 层</strong>（约真实繁忙高空扇区单层峰值的 3–6 倍），全员完飞仅需 34–39 分钟。</div>
+              <div><strong class="text-[var(--warning)]">客观差异与后续展望：</strong>相比 <span class="code-chip">36ac @ 300×300 km</span> 中心定点对冲（P50 半径 6.6 km），80 架场景总冲突对数高出近一倍且高度异构非对称；下一步可继续探索 <strong>80–120 架压入 240×240 km 紧凑扇区</strong> 的极限承载边界，并一次性解封 Formal Holdout <span class="code-chip">12001–12005</span>。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 8: ARTIFACTS & MODEL SELECTION -->
+      <section id="sec-artifacts" class="space-y-4 pb-10">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">Section 08 · Recommended Models &amp; Reproducibility</span>
+          <h2 class="text-xl font-bold mt-0.5">推荐选型指南与可复现版本标识</h2>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--success)]">
+              <div class="flex items-center justify-between mb-1">
+                <span class="font-bold text-sm text-[var(--success)]">首选生产部署 / 零碰撞冠军：v9.0-Soup-50-50 + S8.5</span>
+                <span class="px-2 py-0.5 rounded badge-ok font-semibold">0 / 4,170 零碰</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] mb-2">
+                权重由 <span class="code-chip">0.5 × v8.0@2k + 0.5 × v9.0@1.5k</span> 线性融合，零额外推理开销。在 10 项全量基准（12–80 架次，4,170 架次）中达成 <strong>100.000% 零碰撞（0/4,170）</strong>、<span class="code-chip">pf = 0</span>、越界仅 0.048%，80 架次异构随机空域 <strong>720/720 (100%)</strong>、盲测终端混流 <strong>690/690 (100%)</strong>，动作代价保持 12–22 低位。
+              </p>
+              <div class="font-mono text-[11px] text-[var(--muted-foreground)] bg-[var(--card)] p-2 rounded border border-[var(--border)]">
+                Checkpoint: v9.0-Soup-50-50.pt · Mirror = 0.0 · Sensing = 45 km / 150 s
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--primary)]">
+              <div class="flex items-center justify-between mb-1">
+                <span class="font-bold text-sm text-[var(--primary)]">首选纯 RL 上限 / 价值校准冠军：v8.0@2k</span>
+                <span class="px-2 py-0.5 rounded badge-pri font-semibold">Q = 8/8 全正</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] mb-2">
+                单点可复现训练检查点（<span class="code-chip">checkpoint-0002004.pt</span>）。全部 4 项纯 RL 零护盾基准（1,494 架次）绝对第一：总碰撞直降 <strong>55.6%</strong>（108 → 48），50 架次非对称随机异构空域碰撞直降 <strong>62.5%</strong>（32 → 12）；配 S8.5 在 64 架次（576/576）与 80 架次（720/720）及盲测终端混流（690/690）全部达成 <strong>100.00%</strong>。
+              </p>
+              <div class="font-mono text-[11px] text-[var(--muted-foreground)] bg-[var(--card)] p-2 rounded border border-[var(--border)]">
+                Checkpoint: v8.0/checkpoint-0002004.pt · Mirror = 0.0 · Critic Q = 4/4 (8/8 全正)
+              </div>
+            </div>
+          </div>
+
+          <div class="text-xs text-[var(--muted-foreground)] pt-2 border-t border-[var(--border)] flex flex-wrap justify-between gap-2">
+            <span>基准数据集：<span class="code-chip">expG-final-real-atm-36-50-64-80ac</span>（14 单元 · 5,664 架次）</span>
+            <span>代码仓库提交：<span class="code-chip">HEAD 66bc883</span>（128/128 pytest 全部通过 · 正式 Holdout 12001–12005 封存）</span>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 18 SCENARIOS DATA & INTERACTIVE ANIMATED CANVAS SIMULATOR
+    // =========================================================================
+    const SCENARIOS = [
+      // New 3 Non-Symmetric Real-World Airspace Scenarios
+      { id: "random_free_flight", group: "rand", name: "random_free_flight", zh: "非对称自由飞行", routes: "任意斜弦", alts: "4层+20%连续", spd: "220–280 kt", desc: "完全去对称的自由飞行起终点：任意入扇方位角、随机起始半径与大跨度斜交弦航路，叠加 20% 连续高度与 30% 随机偏航扰动，杜绝任何中心靶心过拟合。", focus: "完全随机去对称", type: "freeflight" },
+      { id: "asymmetric_multi_hub", group: "rand", name: "asymmetric_multi_hub", zh: "非对称多枢纽交织", routes: "3 偏心枢纽", alts: "4层+20%连续", spd: "220–280 kt", desc: "在扇区 ±60 km 内随机生成 3 个非对称冲突枢纽，按 50% / 30% / 20% 不均匀干支流权重汇聚与出扇，形成高密级联瓶颈（80 机自然冲突达 148 对）。", focus: "不均匀干支多枢纽", type: "multihub" },
+      { id: "terminal_mixed_flow", group: "rand", name: "terminal_mixed_flow", zh: "终端混流（100%盲测）", routes: "进离+飞越+阵风", alts: "4层+20%连续", spd: "215–285 kt", desc: "严格不进训练集的 100% 盲测真实终端/航路过渡扇区：45% 进场流汇聚于 2 个非对称定位点 + 35% 斜穿飞越流 + 20% ±16° 阵风走廊流，检验零样本泛化上限。", focus: "100% 严格盲测拓扑", type: "terminal" },
+
+      // Core 6 Dev Families
+      { id: "crossing3", group: "core", name: "crossing3", zh: "3 向对称交叉", routes: 3, alts: "4层 (200–209)", spd: "235–265 kt", desc: "3 条均匀分布交叉航道（120° 夹角），考验基础三维交叉解脱与高度层分配。", focus: "基础交叉协调", type: "radial", nRoutes: 3, sway: 0.14 },
+      { id: "crossing4", group: "core", name: "crossing4", zh: "4 向高密交叉", routes: 4, alts: "4层 (200–209)", spd: "235–265 kt", desc: "4 条正交交叉航道（90° 夹角），中心冲突区极易出现多机同层同时汇聚。", focus: "正交高密汇聚", type: "radial", nRoutes: 4, sway: 0.14 },
+      { id: "crossing6", group: "core", name: "crossing6", zh: "6 向极密星型交叉", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "Dev 中最难交叉场景：6 条 60° 航道交汇于扇区中心，4 个高度层极易垂直饱和。", focus: "垂直饱和 + 3D 逃逸", type: "radial", nRoutes: 6, sway: 0.14 },
+      { id: "head_on", group: "core", name: "head_on", zh: "同层正面对头", routes: 2, alts: "单层 20600 ft", spd: "235–265 kt", desc: "所有飞机在完全相同高度层窄走廊（±1.25 km）高速相向飞行，相对速度 ~450 m/s。", focus: "高相对速垂直解脱", type: "headon" },
+      { id: "yaw_plus15", group: "core", name: "yaw_plus15", zh: "+15° 初始偏航", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "全部飞机初始向右偏离航向 15° 且关闭 LNAV，需同时避碰并平滑转回航路防越界。", focus: "偏航返航与防越界", type: "yaw", yawSign: 1 },
+      { id: "yaw_minus15", group: "core", name: "yaw_minus15", zh: "-15° 初始偏航", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "与 +15° 严格镜像对称的左偏 15° 扰动场景，检验左右精确等变性。", focus: "镜像对称校验", type: "yaw", yawSign: -1 },
+
+      // Extended 9 Complex Scenarios
+      { id: "crossing8", group: "ext", name: "crossing8", zh: "8 向超密交叉", routes: 8, alts: "4层 (200–209)", spd: "235–265 kt", desc: "8 条 45° 航道在 30–50 架次下形成极端拥堵，需结合 4 层格点与侧向疏导。", focus: "超密多向交叉", type: "radial", nRoutes: 8, sway: 0.11 },
+      { id: "merge_funnel", group: "ext", name: "merge_funnel", zh: "终端四向汇流漏斗", routes: 4, alts: "4层 (200–209)", spd: "230–270 kt", desc: "来自四方向的进近流强行汇入同一狭窄出口走廊（±1.5 km），重点考验过点防越界。", focus: "汇流排队与防过点", type: "funnel" },
+      { id: "corridor_overtake", group: "ext", name: "corridor_overtake", zh: "双向快慢走廊超车", routes: 2, alts: "仅 2 层 (203/206)", spd: "慢 192 / 快 288", desc: "快机（B772/0B744）正后方追击慢机（DH8D 涡桨），同时叠加对头来机。", focus: "异构大差速超车", type: "overtake" },
+      { id: "multi_hotspot", group: "ext", name: "multi_hotspot", zh: "双热点级联冲突", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "奇偶航道分别聚焦南北两个偏心热点，躲过第一热点后立即进入二次冲突。", focus: "多级连续避碰", type: "hotspot" },
+      { id: "ring_cw", group: "ext", name: "ring_cw", zh: "顺时针切向环流", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "全部 6 条航道统一向右偏置 6.5 km 形成顺时针切向涡旋环流。", focus: "顺时针涡旋协调", type: "ring", dir: 1 },
+      { id: "ring_ccw", group: "ext", name: "ring_ccw", zh: "逆时针切向环流", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "与 ring_cw 精确镜像的逆时针环流，零样本验证等变迁移。", focus: "逆时针镜像对偶", type: "ring", dir: -1 },
+      { id: "bottleneck_alt2", group: "ext", name: "bottleneck_alt2", zh: "双高度层瓶颈", routes: 8, alts: "仅 2 层 (203/206)", spd: "235–265 kt", desc: "8 方向高密交通被压缩在仅 2 个初始高度层出发，瞬间迫使全空域立体分层。", focus: "垂直容量枯竭", type: "radial", nRoutes: 8, sway: 0.14, alt2: true },
+      { id: "gust_yaw_mixed", group: "ext", name: "gust_yaw_mixed", zh: "强阵风随机大偏航", routes: 6, alts: "4层 (200–209)", spd: "235–265 kt", desc: "每架飞机独立承受 ±10° 至 ±22° 随机方向大偏航阵风，考验强扰动抗越界。", focus: "大扰动抗偏", type: "yaw", yawSign: 0 },
+      { id: "complex_airspace", group: "ext", name: "complex_airspace", zh: "三合一复合扇区", routes: 6, alts: "4层 (200–209)", spd: "慢212–快286 kt", desc: "单个扇区同时叠加终端汇流漏斗 + 对向快慢超车走廊 + 阵风横穿流。", focus: "结构化综合大考", type: "complex" }
+    ];
+
+    let activeScen = SCENARIOS[2]; // Default to blind terminal_mixed_flow!
+    let animRunning = true;
+    let animT = 0;
+
+    function renderScenarioButtons() {
+      const randEl = document.getElementById("scen-btns-rand");
+      const coreEl = document.getElementById("scen-btns-core");
+      const extEl = document.getElementById("scen-btns-ext");
+      randEl.innerHTML = "";
+      coreEl.innerHTML = "";
+      extEl.innerHTML = "";
+      SCENARIOS.forEach(sc => {
+        const btn = document.createElement("button");
+        btn.className = "pill-btn text-left px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer truncate " + (sc.id === activeScen.id ? "active" : "text-[var(--foreground)]");
+        btn.innerHTML = `<div class="font-semibold truncate">${sc.zh}</div><div class="text-[11px] opacity-75 font-mono truncate">${sc.name}</div>`;
+        btn.onclick = () => {
+          activeScen = sc;
+          animT = 0;
+          renderScenarioButtons();
+          renderScenarioDetail();
+        };
+        (sc.group === "rand" ? randEl : sc.group === "core" ? coreEl : extEl).appendChild(btn);
+      });
+    }
+
+    function renderScenarioDetail() {
+      document.getElementById("canvas-title").textContent = `${activeScen.zh} (${activeScen.name})`;
+      document.getElementById("canvas-meta").textContent = `拓扑: ${activeScen.routes} · 高度: ${activeScen.alts} · 速度: ${activeScen.spd}`;
+      document.getElementById("scen-detail").innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-[var(--foreground)]">${activeScen.zh}</span>
+          <span class="px-2 py-0.5 rounded ${activeScen.id === 'terminal_mixed_flow' ? 'badge-warn' : 'badge-pri'} font-semibold">${activeScen.focus}</span>
+        </div>
+        <p class="text-[var(--muted-foreground)]">${activeScen.desc}</p>
+      `;
+    }
+
+    function getThemeColor(varName, fallback) {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+      return v || fallback;
+    }
+
+    function buildTracks(sc) {
+      const tracks = [];
+      const cx = 310, cy = 200, R = 158;
+      if (sc.type === "freeflight") {
+        // Deterministic pseudo-random oblique chords (non-symmetric)
+        const specs = [
+          [0.2, 3.9, 0.78, 0.86, 0.05, 1.15, 0], [0.9, 4.1, 0.55, 0.84, 0.18, 0.82, 1],
+          [1.6, 5.2, 0.72, 0.80, 0.31, 1.24, 3], [2.1, 5.9, 0.62, 0.85, 0.44, 0.96, 2],
+          [2.8, 0.4, 0.76, 0.82, 0.57, 1.08, 0], [3.4, 0.7, 0.58, 0.84, 0.70, 0.75, 1],
+          [4.2, 1.5, 0.74, 0.81, 0.82, 1.20, 2], [4.9, 2.3, 0.65, 0.86, 0.12, 0.90, 3],
+          [5.5, 2.9, 0.70, 0.83, 0.39, 1.12, 0], [6.0, 3.1, 0.52, 0.80, 0.63, 0.88, 2],
+          [1.2, 4.7, 0.75, 0.85, 0.25, 1.02, 1], [3.8, 1.1, 0.68, 0.82, 0.49, 1.18, 3]
+        ];
+        specs.forEach(([a0, a1, r0, r1, ph, spd, c], i) => {
+          tracks.push({
+            x0: cx + R * r0 * Math.cos(a0), y0: cy + R * r0 * Math.sin(a0),
+            x1: cx + R * r1 * Math.cos(a1), y1: cy + R * r1 * Math.sin(a1),
+            phase: ph, spd, colorIdx: c,
+            tag: i === 2 ? "0B744 快" : (i === 5 ? "DH8D 慢" : undefined)
+          });
+        });
+      } else if (sc.type === "multihub") {
+        const hubs = [{ x: cx - 54, y: cy - 32, r: 24 }, { x: cx + 48, y: cy + 26, r: 20 }, { x: cx + 18, y: cy - 58, r: 17 }];
+        const assign = [0, 0, 0, 0, 0, 1, 1, 1, 2, 2];
+        const angs = [0.1, 1.4, 2.3, 3.6, 5.1, 0.7, 2.9, 4.5, 1.9, 5.7];
+        assign.forEach((hid, i) => {
+          const h = hubs[hid];
+          const a = angs[i];
+          const x0 = cx + R * 0.76 * Math.cos(a), y0 = cy + R * 0.76 * Math.sin(a);
+          const vx = h.x - x0, vy = h.y - y0;
+          const len = Math.hypot(vx, vy) || 1;
+          tracks.push({
+            x0, y0, x1: h.x + (vx / len) * 145, y1: h.y + (vy / len) * 145,
+            phase: (i * 0.13) % 1, spd: 0.8 + 0.45 * ((i % 3) / 2), colorIdx: i % 4,
+            hotspot: h, tag: i === 0 ? "干流 50%" : (i === 5 ? "支流 30%" : undefined)
+          });
+        });
+      } else if (sc.type === "terminal") {
+        const fixes = [{ x: cx - 42, y: cy + 28, r: 22 }, { x: cx + 44, y: cy - 26, r: 22 }];
+        // 45% converging arrivals to 2 asymmetric fixes
+        [0.4, 1.9, 2.8, 4.1, 5.4].forEach((a, i) => {
+          const f = fixes[i % 2];
+          const outA = i % 2 === 0 ? 0.35 : 3.55;
+          tracks.push({
+            x0: cx + R * 0.80 * Math.cos(a), y0: cy + R * 0.80 * Math.sin(a),
+            cx: f.x, cy: f.y,
+            x1: f.x + 125 * Math.cos(outA), y1: f.y + 125 * Math.sin(outA),
+            phase: (i * 0.19) % 1, spd: 0.92 + 0.18 * (i % 2), colorIdx: i % 2,
+            hotspot: f, tag: i === 0 ? "终端进场" : undefined
+          });
+        });
+        // 35% oblique overflights
+        [[0.9, 4.4, 0.12, 1.22, 3], [2.4, 5.6, 0.41, 0.85, 2], [3.7, 0.6, 0.68, 1.15, 0], [5.0, 1.8, 0.27, 1.05, 3]].forEach(([a0, a1, ph, spd, c], i) => {
+          tracks.push({
+            x0: cx + R * 0.82 * Math.cos(a0), y0: cy + R * 0.82 * Math.sin(a0),
+            x1: cx + R * 0.86 * Math.cos(a1), y1: cy + R * 0.86 * Math.sin(a1),
+            phase: ph, spd, colorIdx: c, tag: i === 0 ? "高空飞越" : undefined
+          });
+        });
+        // 20% gust corridor
+        tracks.push({ x0: cx - R * 0.84, y0: cy - 64, cx: cx, cy: cy - 38, x1: cx + R * 0.84, y1: cy - 64, phase: 0.22, spd: 1.18, colorIdx: 2, tag: "阵风走廊" });
+        tracks.push({ x0: cx + R * 0.84, y0: cy - 52, cx: cx, cy: cy - 76, x1: cx - R * 0.84, y1: cy - 52, phase: 0.58, spd: 0.82, colorIdx: 1 });
+      } else if (sc.type === "radial") {
+        for (let i = 0; i < sc.nRoutes; i++) {
+          const ang = (2 * Math.PI * i) / sc.nRoutes - Math.PI / 6;
+          const dx = Math.cos(ang), dy = Math.sin(ang);
+          const nx = -dy, ny = dx;
+          for (let w = 0; w < 2; w++) {
+            const sw = (w === 0 ? -1 : 1) * R * (sc.sway * 0.45);
+            tracks.push({
+              x0: cx + R * dx + sw * nx, y0: cy + R * dy + sw * ny,
+              x1: cx - R * dx + sw * nx, y1: cy - R * dy + sw * ny,
+              phase: (i * 0.11 + w * 0.42) % 1, spd: 1.0,
+              colorIdx: sc.alt2 ? (i % 2) : (i % 4),
+              hotspot: { x: cx, y: cy, r: 28 }
+            });
+          }
+        }
+      } else if (sc.type === "headon") {
+        for (let w = 0; w < 4; w++) {
+          const dir = w % 2 === 0 ? 1 : -1;
+          const off = (w - 1.5) * 4;
+          tracks.push({
+            x0: cx - dir * R, y0: cy + off, x1: cx + dir * R, y1: cy + off,
+            phase: (w * 0.24) % 1, spd: 1.05, colorIdx: 2,
+            hotspot: { x: cx, y: cy, r: 24 }
+          });
+        }
+      } else if (sc.type === "yaw") {
+        for (let i = 0; i < 6; i++) {
+          const ang = (2 * Math.PI * i) / 6;
+          const dx = Math.cos(ang), dy = Math.sin(ang);
+          const sign = sc.yawSign === 0 ? (i % 2 === 0 ? 1 : -1) : sc.yawSign;
+          tracks.push({
+            x0: cx + R * dx, y0: cy + R * dy, x1: cx - R * dx, y1: cy - R * dy,
+            cx: cx + (sign * 42) * (-dy), cy: cy + (sign * 42) * dx,
+            phase: (i * 0.16) % 1, spd: 1.0, colorIdx: i % 4,
+            hotspot: { x: cx, y: cy, r: 30 }
+          });
+        }
+      } else if (sc.type === "funnel") {
+        [-75, -25, 25, 75].map(d => (d * Math.PI) / 180).forEach((a, i) => {
+          for (let w = 0; w < 2; w++) {
+            tracks.push({
+              x0: cx - R * Math.cos(a), y0: cy + R * Math.sin(a),
+              x1: cx + R * 0.95, y1: cy + (i - 1.5) * 6,
+              phase: (i * 0.15 + w * 0.45) % 1, spd: 0.95 + 0.1 * (w % 2), colorIdx: i % 4,
+              hotspot: { x: cx + 75, y: cy, r: 28 }
+            });
+          }
+        });
+      } else if (sc.type === "overtake") {
+        for (let lane = 0; lane < 2; lane++) {
+          const dir = lane === 0 ? 1 : -1;
+          const yOff = lane === 0 ? -9 : 9;
+          tracks.push({ x0: cx - dir * R, y0: cy + yOff, x1: cx + dir * R, y1: cy + yOff, phase: 0.36, spd: 0.68, colorIdx: 1, tag: "DH8D 慢", hotspot: { x: cx, y: cy, r: 32 } });
+          tracks.push({ x0: cx - dir * R, y0: cy + yOff, x1: cx + dir * R, y1: cy + yOff, phase: 0.08, spd: 1.28, colorIdx: 3, tag: "0B744 快" });
+        }
+      } else if (sc.type === "hotspot") {
+        const hs = [{ x: cx - 55, y: cy }, { x: cx + 55, y: cy }];
+        for (let i = 0; i < 6; i++) {
+          const h = hs[i % 2];
+          const ang = (2 * Math.PI * i) / 6 + 0.3;
+          const x0 = cx + R * Math.cos(ang), y0 = cy + R * Math.sin(ang);
+          const vx = h.x - x0, vy = h.y - y0;
+          const len = Math.hypot(vx, vy) || 1;
+          tracks.push({ x0, y0, x1: h.x + (vx / len) * 140, y1: h.y + (vy / len) * 140, phase: (i * 0.15) % 1, spd: 1.0, colorIdx: i % 4, hotspot: { x: h.x, y: h.y, r: 22 } });
+        }
+      } else if (sc.type === "ring") {
+        for (let i = 0; i < 6; i++) {
+          const ang = (2 * Math.PI * i) / 6;
+          const dx = Math.cos(ang), dy = Math.sin(ang);
+          const nx = -dy * sc.dir, ny = dx * sc.dir;
+          const off = 34;
+          tracks.push({ x0: cx + R * dx + off * nx, y0: cy + R * dy + off * ny, x1: cx - R * dx + off * nx, y1: cy - R * dy + off * ny, phase: (i * 0.17) % 1, spd: 1.0, colorIdx: i % 4, hotspot: { x: cx, y: cy, r: 38 } });
+        }
+      } else if (sc.type === "complex") {
+        [-0.7, -0.25].forEach((a, i) => {
+          tracks.push({ x0: cx - R * Math.cos(a), y0: cy + R * Math.sin(a) + 25, x1: cx + R * 0.9, y1: cy + 52 + i * 8, phase: i * 0.3, spd: 1.0, colorIdx: 0, tag: "汇流", hotspot: { x: cx + 70, y: cy + 54, r: 22 } });
+        });
+        tracks.push({ x0: cx - R, y0: cy - 52, x1: cx + R, y1: cy - 52, phase: 0.35, spd: 0.72, colorIdx: 1, tag: "慢机", hotspot: { x: cx, y: cy - 52, r: 24 } });
+        tracks.push({ x0: cx - R, y0: cy - 52, x1: cx + R, y1: cy - 52, phase: 0.05, spd: 1.28, colorIdx: 3, tag: "快机" });
+        tracks.push({ x0: cx + R, y0: cy - 42, x1: cx - R, y1: cy - 42, phase: 0.25, spd: 1.0, colorIdx: 2, tag: "对向" });
+        tracks.push({ x0: cx - 35, y0: cy - R, x1: cx + 45, y1: cy + R, cx: cx + 38, cy: cy, phase: 0.15, spd: 1.05, colorIdx: 2, tag: "阵风横穿" });
+        tracks.push({ x0: cx + 45, y0: cy - R, x1: cx - 35, y1: cy + R, cx: cx - 35, cy: cy, phase: 0.55, spd: 1.05, colorIdx: 0, tag: "阵风横穿" });
+      }
+      return tracks;
+    }
+
+    function drawScenarioCanvas() {
+      const canvas = document.getElementById("scenario-canvas");
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const fg = getThemeColor("--foreground", "#1e293b");
+      const muted = getThemeColor("--muted-foreground", "#64748b");
+      const border = getThemeColor("--border", "#cbd5e1");
+      const errCol = getThemeColor("--error", "#ef4444");
+      const palette = [
+        getThemeColor("--primary", "#2563eb"),
+        getThemeColor("--success", "#16a34a"),
+        getThemeColor("--warning", "#d97706"),
+        getThemeColor("--chart-5", "#9333ea")
+      ];
+
+      ctx.save();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      [42, 108, 172].forEach(r => {
+        ctx.beginPath();
+        ctx.arc(310, 200, r, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+      ctx.fillStyle = muted;
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.fillText("45 km 战术感知圈", 316, 162);
+      ctx.fillText("200 km 扇区边界", 316, 33);
+      ctx.restore();
+
+      const tracks = buildTracks(activeScen);
+      const drawnHs = new Set();
+      tracks.forEach(tr => {
+        if (tr.hotspot) {
+          const key = `${Math.round(tr.hotspot.x)}_${Math.round(tr.hotspot.y)}`;
+          if (!drawnHs.has(key)) {
+            drawnHs.add(key);
+            ctx.save();
+            ctx.strokeStyle = errCol;
+            ctx.fillStyle = errCol + "18";
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.arc(tr.hotspot.x, tr.hotspot.y, tr.hotspot.r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      });
+
+      tracks.forEach(tr => {
+        const col = palette[tr.colorIdx % palette.length];
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(tr.x0, tr.y0);
+        if (tr.cx !== undefined) ctx.quadraticCurveTo(tr.cx, tr.cy, tr.x1, tr.y1);
+        else ctx.lineTo(tr.x1, tr.y1);
+        ctx.stroke();
+        ctx.restore();
+
+        const u = (tr.phase + animT * 0.20 * tr.spd) % 1;
+        let x, y, tx, ty;
+        if (tr.cx !== undefined) {
+          const omt = 1 - u;
+          x = omt * omt * tr.x0 + 2 * omt * u * tr.cx + u * u * tr.x1;
+          y = omt * omt * tr.y0 + 2 * omt * u * tr.cy + u * u * tr.y1;
+          tx = 2 * omt * (tr.cx - tr.x0) + 2 * u * (tr.x1 - tr.cx);
+          ty = 2 * omt * (tr.cy - tr.y0) + 2 * u * (tr.y1 - tr.cy);
+        } else {
+          x = tr.x0 + u * (tr.x1 - tr.x0);
+          y = tr.y0 + u * (tr.y1 - tr.y0);
+          tx = tr.x1 - tr.x0;
+          ty = tr.y1 - tr.y0;
+        }
+        const ang = Math.atan2(ty, tx);
+
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(x, y, 10.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ang);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(-5, -4.5);
+        ctx.lineTo(-3, 0);
+        ctx.lineTo(-5, 4.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        if (tr.tag) {
+          ctx.fillStyle = fg;
+          ctx.font = "10px sans-serif";
+          ctx.fillText(tr.tag, x + 10, y - 6);
+        }
+      });
+    }
+
+    function animLoop() {
+      if (animRunning) animT += 0.016;
+      drawScenarioCanvas();
+      requestAnimationFrame(animLoop);
+    }
+    document.getElementById("toggle-anim-btn").onclick = () => { animRunning = !animRunning; };
+
+    // =========================================================================
+    // 2. 9 ICAO FLEET TABLE
+    // =========================================================================
+    const FLEET = [
+      { icao: "B737", cat: "窄体客机 (Legacy)", cruise: "235–265", bounds: "180–340", ax: "2.00", vs: "7.62", bank: "25°", role: "Dev 锁定基准 + 课程×2" },
+      { icao: "B738", cat: "窄体客机", cruise: "235–265", bounds: "185–340", ax: "1.80", vs: "7.62", bank: "25°", role: "mixed_commercial / full / curr" },
+      { icao: "A320", cat: "窄体客机", cruise: "232–262", bounds: "185–340", ax: "1.70", vs: "7.50", bank: "25°", role: "mixed_commercial / full / curr" },
+      { icao: "B772", cat: "重型宽体机", cruise: "260–288", bounds: "205–340", ax: "1.35", vs: "6.35", bank: "22°", role: "高速追击主力 (低加减速)" },
+      { icao: "A333", cat: "重型宽体机", cruise: "256–284", bounds: "200–330", ax: "1.40", vs: "6.50", bank: "22°", role: "mixed_commercial / curr" },
+      { icao: "0B744", cat: "重型四发宽体", cruise: "265–292", bounds: "210–340", ax: "1.25", vs: "5.85", bank: "20°", role: "100% 盲测专属（训练未见过）", highlight: true },
+      { icao: "E190", cat: "支线喷气机", cruise: "222–248", bounds: "175–320", ax: "2.10", vs: "8.50", bank: "27°", role: "高机动支线 (全混合机队)" },
+      { icao: "C550", cat: "公务机", cruise: "205–232", bounds: "165–285", ax: "2.35", vs: "9.00", bank: "28°", role: "最高爬升/滚转响应" },
+      { icao: "DH8D", cat: "双发涡桨机", cruise: "192–215", bounds: "155–250", ax: "1.50", vs: "5.60", bank: "25°", role: "慢速低爬升极端差速源", warn: true }
+    ];
+    document.getElementById("fleet-tbody").innerHTML = FLEET.map(f => `
+      <tr class="hover:bg-[var(--background)]">
+        <td class="py-2 pr-3 font-mono font-bold ${f.highlight ? 'text-[var(--primary)]' : f.warn ? 'text-[var(--warning)]' : 'text-[var(--foreground)]'}">${f.icao}</td>
+        <td class="py-2 pr-3 text-[var(--muted-foreground)]">${f.cat}</td>
+        <td class="py-2 pr-3 font-medium">${f.cruise}</td>
+        <td class="py-2 pr-3 text-[var(--muted-foreground)]">${f.bounds}</td>
+        <td class="py-2 pr-3">${f.ax}</td>
+        <td class="py-2 pr-3">${f.vs}</td>
+        <td class="py-2 pr-3">${f.bank}</td>
+        <td class="py-2">${f.highlight ? '<span class="px-1.5 py-0.5 rounded badge-pri font-semibold">' + f.role + '</span>' : f.warn ? '<span class="px-1.5 py-0.5 rounded badge-warn font-semibold">' + f.role + '</span>' : '<span class="text-[var(--muted-foreground)]">' + f.role + '</span>'}</td>
+      </tr>
+    `).join("");
+
+    // =========================================================================
+    // 3. 8-TERM LOSS ANATOMY INTERACTIVE CARDS
+    // =========================================================================
+    const LOSSES = [
+      {
+        id: "upstream", title: "1. 轴解耦上游疏导（v8/v9 核心）", weight: "speed_alt_only = True", tag: "纯 RL 碰撞 -62.5%",
+        formula: "L_up = E[ Risk_150s(v(π), z(π), detach(ψ), detach(p_hdg)) ]",
+        why: "在 150 s 长程前瞻窗口内惩罚同层多机交汇聚集，但通过精确梯度截断锁定航向控制量与转向模式概率（仅对速度与高度通量回传梯度），既实现提前错峰分层、又绝对不会诱发走廊侧向漂移越界。"
+      },
+      {
+        id: "rawcol", title: "2. 原始碰撞概率评论家", weight: "unprotected = 42%–45%", tag: "零护盾安全引擎",
+        formula: "L_col = w_col · E[ σ(C₁(s, a_raw)) ],   y_col = 1{未来 96s 裸跑碰撞}",
+        why: "在 42%–45% 无护盾裸跑轨迹上直接监督训练二分类碰撞概率头，将真实未来 96 s 碰撞梯度反传给 Actor，直接驱动 v8.0@2k 在 50 机非对称异构空域中将纯 RL 碰撞由 32 降至 12。"
+      },
+      {
+        id: "q", title: "3. 执行动作 TwinCritic + 多尺度一致", weight: "w = 0.12 · 45km / 20km", tag: "Q = 8/8 全正",
+        formula: "L_Q = -0.12 · Q₁(s, STE(a_raw, a_proj)) + 0.50 · L_Huber(Q_short(20km), y)",
+        why: "24 步多步回报 + Huber(β=45) 配合 25% 20 km 短距重观测一致性约束，使 v8.0@2k 与 v9.0@6k 在 4 个权威反事实碰撞审计上均实现 8/8 全正，且 crossing6-120 价值区分度提升 9.6×。"
+      },
+      {
+        id: "distill", title: "4. S8 保护影子蒸馏", weight: "4-stack + 106-cand 3D", tag: "内化四层格点",
+        formula: "L_proj = w(t) · CE(mode, a_S8_teacher) + MSE(ctrl, a_S8_teacher)",
+        why: "在所有步骤（含 42–45% 裸跑）后台运行镜像等变 S8 教师，将 4 层正交格点分配与 3D 联合避让先验平滑蒸馏进策略网络，无需护盾时也能复现高阶分层直觉。"
+      },
+      {
+        id: "risk", title: "5. 期望模式前瞻风险", weight: "60 s / 120 s 解析 CPA", tag: "可微圆柱防撞",
+        formula: "L_risk = w_r · ∑_{m,m'} p_i(m) p_j(m') · σ(h_pen) · σ(v_pen)",
+        why: "解析计算自身与 top-4 邻机在 4 种动作模式组合下的 60 s / 120 s 圆柱 CPA 穿透量，形成平滑连续梯度场。"
+      },
+      {
+        id: "safehold", title: "6. 无冲突安全静默正则", weight: "w = 0.12 · 镜像偶对称", tag: "压降动作代价",
+        formula: "L_hold = -0.12 · E[ log π(HOLD|s) · 1{deg=0 ∧ LNAV=1 ∧ |ct|<0.35} ]",
+        why: "仅对完全无冲突且位于走廊中心带的飞机鼓励保持 HOLD，对任何存在邻机冲突的飞机梯度严格为 0，配合 v9.0-Soup 将受保护代价稳定在 12–22 低位。"
+      },
+      {
+        id: "barrier", title: "7. 平滑走廊墙势垒 + 返航", weight: "45s / 75s 前瞻势垒", tag: "走廊越界趋零",
+        formula: "L_cbar = 0.25 · E[ softplus((|pred_ct(45s)| - 0.74)·12)² / 144 ]",
+        why: "在 45 s 与 75 s 航向前瞻下对临近 ±20 km 边界的转向施加 C^∞ 偶对称二次势垒，配合 S8.5 边界防护将 4,170 架次越界压低至 0.048%。"
+      },
+      {
+        id: "coord", title: "8. ADMM 协调 + 防遗忘锚定", weight: "v9.0 anchor = 0.08", tag: "多场景零遗忘",
+        formula: "L_coord = 0.02·(gap_v² + gap_z² + 0.1·res²) + 0.08·KL(π || π_anchor)",
+        why: "端到端优化 (dual, ρ, mobility) 热启动参数，并在 v9.0 真实非对称空域精调期间施加 0.08 轻量 KL 锚定，防止扩展 40 机随机空域时遗忘结构化对称交叉能力。"
+      }
+    ];
+    let activeLoss = LOSSES[0];
+    function renderLosses() {
+      const g = document.getElementById("loss-grid");
+      g.innerHTML = LOSSES.map(l => `
+        <button data-lid="${l.id}" class="loss-card text-left p-3 rounded-xl border cursor-pointer transition-all ${l.id === activeLoss.id ? 'border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_10%,var(--background))]' : 'border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]'}">
+          <div class="font-semibold text-[var(--foreground)] mb-1">${l.title}</div>
+          <div class="font-mono text-[11px] text-[var(--primary)]">${l.weight}</div>
+          <div class="mt-1.5"><span class="px-1.5 py-0.5 rounded text-[11px] badge-ok">${l.tag}</span></div>
+        </button>
+      `).join("");
+      g.querySelectorAll(".loss-card").forEach(btn => {
+        btn.onclick = () => { activeLoss = LOSSES.find(x => x.id === btn.dataset.lid); renderLosses(); };
+      });
+      document.getElementById("loss-detail").innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+          <span class="font-bold text-sm text-[var(--foreground)]">${activeLoss.title}</span>
+          <span class="font-mono text-xs text-[var(--primary)]">${activeLoss.formula}</span>
+        </div>
+        <p class="text-[var(--muted-foreground)]">${activeLoss.why}</p>
+      `;
+    }
+
+    // =========================================================================
+    // 4. CROSS-GENERATION COLLISION COMPRESSION CURVE SVG
+    // =========================================================================
+    function renderEvolutionCurve() {
+      const rawPts = [
+        { lbl: "v1.1", c: 292, arr: 59.0 },
+        { lbl: "v4.11c", c: 140, arr: 80.6 },
+        { lbl: "v6.1a@8k", c: 54, arr: 92.4 },
+        { lbl: "v9.0-Soup", c: 44, arr: 93.9 },
+        { lbl: "v8.0@2k", c: 24, arr: 96.7 }
+      ];
+      const shPts = [
+        { lbl: "S6.2 (11项)", c: 38, pf: 70 },
+        { lbl: "S7 (11项)", c: 12, pf: 1 },
+        { lbl: "S8 (11项)", c: 4, pf: 0 },
+        { lbl: "S8.5 (v8.0)", c: 2, pf: 1 },
+        { lbl: "S8.5 (v9-Soup)", c: 0, pf: 0 }
+      ];
+      const W = 540, H = 225, pl = 44, pr = 36, pt = 28, pb = 34;
+      const xOf = (i, n) => pl + (i / (n - 1)) * (W - pl - pr);
+      const yRaw = v => pt + (1 - v / 310) * (H - pt - pb);
+      const ySh = v => pt + (1 - v / 42) * (H - pt - pb);
+
+      let grid = "";
+      [0, 100, 200, 300].forEach(v => {
+        const y = yRaw(v);
+        grid += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="var(--border)" stroke-dasharray="3 3"/>`;
+        grid += `<text x="${pl - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="var(--primary)">${v}</text>`;
+      });
+      [0, 15, 30, 40].forEach(v => {
+        const y = ySh(v);
+        grid += `<text x="${W - pr + 6}" y="${y + 3}" text-anchor="start" font-size="10" fill="var(--success)">${v}</text>`;
+      });
+      const rawPath = rawPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i, rawPts.length).toFixed(1)} ${yRaw(p.c).toFixed(1)}`).join(" ");
+      const shPath = shPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i, shPts.length).toFixed(1)} ${ySh(p.c).toFixed(1)}`).join(" ");
+
+      let dots = "", labels = "";
+      rawPts.forEach((p, i) => {
+        const x = xOf(i, rawPts.length), y = yRaw(p.c);
+        dots += `<circle cx="${x}" cy="${y}" r="4.2" fill="var(--primary)"/>`;
+        dots += `<text x="${x}" y="${y - 8}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--primary)">${p.c}</text>`;
+        labels += `<text x="${x}" y="${H - 16}" text-anchor="middle" font-size="9.5" fill="var(--primary)">${p.lbl}</text>`;
+      });
+      shPts.forEach((p, i) => {
+        const x = xOf(i, shPts.length), y = ySh(p.c);
+        dots += `<circle cx="${x}" cy="${y}" r="4.2" fill="var(--success)"/>`;
+        dots += `<text x="${x}" y="${y + 13}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--success)">c=${p.c}</text>`;
+        labels += `<text x="${x}" y="${H - 4}" text-anchor="middle" font-size="9" fill="var(--success)">${p.lbl}</text>`;
+      });
+
+      document.getElementById("evolution-curve-svg").innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}" class="w-full h-auto">
+          ${grid}
+          <path d="${rawPath}" fill="none" stroke="var(--primary)" stroke-width="2.5"/>
+          <path d="${shPath}" fill="none" stroke="var(--success)" stroke-width="2.5" stroke-dasharray="6 3"/>
+          ${dots}
+          ${labels}
+          <text x="${pl}" y="14" font-size="10" font-weight="600" fill="var(--primary)">● 纯 RL Dev 720ac 碰撞数 (左轴, 12.2× 压缩)</text>
+          <text x="${W - pr}" y="14" text-anchor="end" font-size="10" font-weight="600" fill="var(--success)">--- 护盾全量碰撞数 (右轴, 38 → 0)</text>
+        </svg>
+      `;
+    }
+
+    // =========================================================================
+    // 5. EXPG 14-CELL INTERACTIVE BENCHMARK DASHBOARD
+    // =========================================================================
+    const MODEL_COLORS = ["var(--chart-4)", "var(--primary)", "var(--success)"];
+    const MODEL_NAMES = ["v6.1a@8k", "v8.0@2k", "v9.0-Soup-50-50"];
+
+    const SUITES = {
+      raw_4cell: {
+        takeaway: "<strong>纯 RL 零护盾（admm-k = 0，1,494 架次）解读：</strong><span class='code-chip'>v8.0@2k</span> 在全部 4 项裸奔基准中取得绝对全胜——总碰撞由 108 剧降至 <strong>48（-55.6%，2.25× 下降）</strong>；在 50 架次非对称随机异构空域中碰撞由 32 降至 <strong>12（-62.5%）</strong>；<span class='code-chip'>v9.0-Soup-50-50</span> 保持全 4 项 <strong>0 越界</strong>且碰撞较基线降低 20.4%。",
+        items: [
+          { name: "dev_raw_61231 (360ac)", vals: [{arr:93.89,cf:93.89,col:22,cost:20.66},{arr:97.22,cf:97.22,col:10,cost:36.87},{arr:95.00,cf:95.00,col:18,cost:30.72}] },
+          { name: "dev_raw_75121 (360ac)", vals: [{arr:90.83,cf:91.11,col:32,cost:25.82},{arr:96.11,cf:96.11,col:14,cost:36.43},{arr:92.78,cf:92.78,col:26,cost:32.79}] },
+          { name: "rand_36ac_mixed_raw (324ac, 非对称+盲测)", vals: [{arr:93.21,cf:93.21,col:22,cost:12.06},{arr:96.30,cf:96.30,col:12,cost:20.72},{arr:94.44,cf:94.44,col:18,cost:16.41}] },
+          { name: "rand_50ac_mixed_raw (450ac, 非对称+盲测)", vals: [{arr:91.78,cf:92.89,col:32,cost:10.68},{arr:95.56,cf:97.33,col:12,cost:23.34},{arr:93.11,cf:94.67,col:24,cost:15.82}] },
+          { name: "纯 RL 零护盾 4 项总计 (1,494ac)", vals: [{arr:92.37,cf:92.77,col:108,cost:17.31},{arr:96.25,cf:96.79,col:48,cost:29.34},{arr:93.78,cf:94.24,col:86,cost:23.94}] }
+        ]
+      },
+      raw_50ac_topo: {
+        takeaway: "<strong>50 架次非对称异构纯 RL 分拓扑拆解（含 100% 盲测拓扑与未见 0B744）：</strong><span class='code-chip'>v8.0@2k</span> 在 <span class='code-chip'>random_free_flight</span> 上将碰撞压缩 <strong>7×</strong>（14 → 2，无碰率 98.67%），在 100% 盲测 <span class='code-chip'>terminal_mixed_flow</span> 上将碰撞压缩 <strong>2.5×</strong>（10 → 4，无碰率 97.33%），充分验证非对称与盲测零过拟合。",
+        items: [
+          { name: "random_free_flight · 50ac Raw (150ac)", vals: [{arr:90.67,cf:90.67,col:14,cost:10.68},{arr:98.00,cf:98.67,col:2,cost:23.34},{arr:97.33,cf:97.33,col:4,cost:15.82}] },
+          { name: "asymmetric_multi_hub · 50ac Raw (150ac)", vals: [{arr:91.33,cf:94.67,col:8,cost:10.68},{arr:91.33,cf:96.00,col:6,cost:23.34},{arr:87.33,cf:92.00,col:12,cost:15.82}] },
+          { name: "terminal_mixed_flow [盲测] · 50ac Raw (150ac)", vals: [{arr:93.33,cf:93.33,col:10,cost:10.68},{arr:97.33,cf:97.33,col:4,cost:23.34},{arr:94.67,cf:94.67,col:8,cost:15.82}] },
+          { name: "50ac 非对称异构 Raw 汇总 (450ac)", vals: [{arr:91.78,cf:92.89,col:32,cost:10.68},{arr:95.56,cf:97.33,col:12,cost:23.34},{arr:93.11,cf:94.67,col:24,cost:15.82}] }
+        ]
+      },
+      s85_classic: {
+        takeaway: "<strong>经典 Dev / 30 机复合 / 36 机盲测 / 盲测 0B744（S8.5 + 入口放行，2,096 架次）解读：</strong><span class='code-chip'>v9.0-Soup-50-50 + S8.5</span> 在全部 6 项达成 <strong>0 / 2,096 碰撞与 pf = 0</strong>，在 30 机复合扇区（360/360）、36 机超密盲测（432/432）和 24 机盲测 0B744（288/288）全部达成 <strong>100.00% 全员安全到达</strong>！",
+        items: [
+          { name: "dev_s85_61231 (360ac)", vals: [{arr:100.00,cf:100.00,col:0,cost:13.08},{arr:100.00,cf:100.00,col:0,cost:25.27},{arr:99.72,cf:100.00,col:0,cost:17.45}] },
+          { name: "dev_s85_75121 (360ac)", vals: [{arr:100.00,cf:100.00,col:0,cost:14.86},{arr:100.00,cf:100.00,col:0,cost:26.20},{arr:100.00,cf:100.00,col:0,cost:20.19}] },
+          { name: "stress_complex_30ac_200km (360ac)", vals: [{arr:99.72,cf:100.00,col:0,cost:15.91},{arr:98.89,cf:99.44,col:2,cost:29.35},{arr:100.00,cf:100.00,col:0,cost:19.31}] },
+          { name: "stress_fleet_mixed_full_20ac (300ac)", vals: [{arr:100.00,cf:100.00,col:0,cost:14.93},{arr:100.00,cf:100.00,col:0,cost:28.69},{arr:100.00,cf:100.00,col:0,cost:20.34}] },
+          { name: "ood_36ac_ultradense [盲测] (432ac)", vals: [{arr:99.31,cf:99.54,col:2,cost:15.43},{arr:100.00,cf:100.00,col:0,cost:27.50},{arr:100.00,cf:100.00,col:0,cost:21.35}] },
+          { name: "ood_b744_heavy_quad [盲测0B744] (288ac)", vals: [{arr:99.65,cf:100.00,col:0,cost:26.69},{arr:100.00,cf:100.00,col:0,cost:23.99},{arr:100.00,cf:100.00,col:0,cost:22.19}] }
+        ]
+      },
+      s85_rand_ladder: {
+        takeaway: "<strong>36 → 50 → 64 → 80 架次/场景 非对称随机异构阶梯（2,070 架次，含盲测 terminal_mixed_flow &amp; 0B744）：</strong><span class='code-chip'>v8.0@2k + S8.5</span> 与 <span class='code-chip'>v9.0-Soup-50-50 + S8.5</span> 全程 <strong>0 / 2,070 碰撞（100.000%）</strong>，80 架次全员 <strong>720/720 (100.00%, c=0, e=0, u=0, pf=0)</strong>，盲测终端混流 <strong>690/690 (100.00%)</strong>！",
+        items: [
+          { name: "rand_36ac_mixed_s85 (324ac)", vals: [{arr:100.00,cf:100.00,col:0,cost:7.30},{arr:100.00,cf:100.00,col:0,cost:13.94},{arr:100.00,cf:100.00,col:0,cost:11.79}] },
+          { name: "rand_50ac_mixed_s85 (450ac)", vals: [{arr:98.00,cf:99.56,col:2,cost:8.78},{arr:98.22,cf:100.00,col:0,cost:17.52},{arr:98.22,cf:100.00,col:0,cost:12.06}] },
+          { name: "rand_64ac_mixed_s85 (576ac)", vals: [{arr:99.83,cf:100.00,col:0,cost:11.06},{arr:100.00,cf:100.00,col:0,cost:23.51},{arr:99.65,cf:100.00,col:0,cost:17.39}] },
+          { name: "rand_80ac_mixed_s85 (720ac)", vals: [{arr:100.00,cf:100.00,col:0,cost:13.55},{arr:100.00,cf:100.00,col:0,cost:26.82},{arr:100.00,cf:100.00,col:0,cost:18.92}] },
+          { name: "全量 10 项 S8.5 总计 (4,170ac)", vals: [{arr:99.64,cf:99.90,col:4,cost:14.16},{arr:99.71,cf:99.95,col:2,cost:24.28},{arr:99.74,cf:100.00,col:0,cost:18.10}] }
+        ]
+      }
+    };
+
+    let currentSuite = "raw_4cell";
+    let currentMetric = "cf";
+
+    function renderBarChart() {
+      const s = SUITES[currentSuite];
+      const el = document.getElementById("interactive-bar-chart");
+      const isLowerBetter = currentMetric === "cost" || currentMetric === "col";
+      const allVals = s.items.flatMap(it => it.vals.map(v => v[currentMetric]));
+      const minScale = isLowerBetter ? 0 : (currentSuite.startsWith("s85") ? 96 : 85);
+      const maxScale = isLowerBetter ? Math.max(4, Math.max(...allVals) * 1.12) : 100;
+
+      el.innerHTML = s.items.map((item, idx) => {
+        const isSummary = idx === s.items.length - 1 && (currentSuite === "raw_4cell" || currentSuite === "raw_50ac_topo" || currentSuite === "s85_rand_ladder");
+        const vals = item.vals.map(v => v[currentMetric]);
+        const bestVal = isLowerBetter ? Math.min(...vals) : Math.max(...vals);
+        const bars = vals.map((v, mi) => {
+          const pct = currentMetric === "col" && v === 0 ? 3 : Math.max(4, Math.min(100, ((v - minScale) / Math.max(1e-6, maxScale - minScale)) * 100));
+          const isBest = Math.abs(v - bestVal) < 1e-6;
+          const label = currentMetric === "col" ? `${v} 碰` : (currentMetric === "cost" ? v.toFixed(2) : v.toFixed(2) + "%");
+          return `
+            <div class="grid grid-cols-12 items-center gap-2 text-xs">
+              <div class="col-span-3 sm:col-span-2 text-right truncate ${isBest ? 'font-bold text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}">${MODEL_NAMES[mi]}</div>
+              <div class="col-span-7 sm:col-span-8 h-4 rounded-md bg-[var(--background)] border border-[var(--border)] overflow-hidden">
+                <div class="bar-fill h-full rounded-sm" style="width:${pct.toFixed(1)}%; background:${MODEL_COLORS[mi]}; opacity:${isBest ? 1 : 0.72}"></div>
+              </div>
+              <div class="col-span-2 tabular-nums text-right ${isBest ? 'font-bold text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}">${label}</div>
+            </div>
+          `;
+        }).join("");
+        return `
+          <div class="p-3 rounded-xl border ${isSummary ? 'border-[var(--primary)] bg-[color-mix(in_srgb,var(--primary)_5%,var(--card))]' : 'border-[var(--border)] bg-[var(--card)]'}">
+            <div class="text-xs font-semibold mb-2 ${isSummary ? 'text-[var(--primary)]' : 'text-[var(--foreground)]'}">${item.name}</div>
+            <div class="space-y-1.5">${bars}</div>
+          </div>
+        `;
+      }).join("");
+      document.getElementById("chart-takeaway").innerHTML = s.takeaway;
+    }
+
+    document.querySelectorAll("#chart-suite-tabs button").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll("#chart-suite-tabs button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentSuite = btn.dataset.suite;
+        renderBarChart();
+      };
+    });
+    document.querySelectorAll("#chart-metric-tabs button").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll("#chart-metric-tabs button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentMetric = btn.dataset.metric;
+        renderBarChart();
+      };
+    });
+
+    // =========================================================================
+    // 6. FULL 14-CELL FILTERABLE TABLE
+    // =========================================================================
+    const ALL_CELLS = [
+      { id: "dev_raw_61231", tier: "raw", mode: "360ac · 纯 RL 裸奔", rows: ["338/360 (93.9%, c22, e0, 20.7)", "350/360 (97.2%!, c10!, e0, 36.9)", "342/360 (95.0%, c18, e0, 30.7)"] },
+      { id: "dev_raw_75121", tier: "raw", mode: "360ac · 纯 RL 裸奔", rows: ["327/360 (90.8%, c32, e1, 25.8)", "346/360 (96.1%!, c14!, e0, 36.4)", "334/360 (92.8%, c26, e0, 32.8)"] },
+      { id: "rand_36ac_mixed_raw", tier: "raw", mode: "324ac · 36机随机裸奔", rows: ["302/324 (93.2%, c22, e0, 12.1)", "312/324 (96.3%!, c12!, e0, 20.7)", "306/324 (94.4%, c18, e0, 16.4)"] },
+      { id: "rand_50ac_mixed_raw", tier: "raw", mode: "450ac · 50机随机裸奔", rows: ["413/450 (91.8%, c32, u5, 10.7)", "430/450 (95.6%!, c12!, e1, 23.3)", "419/450 (93.1%, c24, e0, 15.8)"] },
+      { id: "dev_s85_61231", tier: "classic", mode: "360ac · Dev S8.5", rows: ["360/360 (100%, c0, e0, pf0, 13.1)", "360/360 (100%, c0, e0, pf0, 25.3)", "359/360 (99.7%, c0, e1, pf0, 17.5)"] },
+      { id: "dev_s85_75121", tier: "classic", mode: "360ac · Dev S8.5", rows: ["360/360 (100%, c0, e0, pf0, 14.9)", "360/360 (100%, c0, e0, pf1, 26.2)", "360/360 (100%, c0, e0, pf0, 20.2)"] },
+      { id: "stress_complex_30ac_200km_s85", tier: "classic", mode: "360ac · 30机复合", rows: ["359/360 (99.7%, c0, u1, pf0, 15.9)", "356/360 (98.9%, c2, e1, u1, 29.4)", "360/360 (100%!, c0!, e0, pf0, 19.3)"] },
+      { id: "stress_fleet_mixed_full_20ac_s85", tier: "classic", mode: "300ac · 20机异构", rows: ["300/300 (100%, c0, e0, pf0, 14.9)", "300/300 (100%, c0, e0, pf0, 28.7)", "300/300 (100%, c0, e0, pf0, 20.3)"] },
+      { id: "ood_36ac_ultradense_s85", tier: "classic", mode: "432ac · 36机盲测", rows: ["429/432 (99.3%, c2, e1, pf0)", "432/432 (100%!, c0!, e0, pf0)", "432/432 (100%!, c0!, e0, pf0, 21.4)"] },
+      { id: "ood_b744_heavy_quad_24ac_s85", tier: "classic", mode: "288ac · 盲测 0B744", rows: ["287/288 (99.7%, c0, u1, 26.7)", "288/288 (100%!, c0!, e0, 24.0)", "288/288 (100%!, c0!, e0, pf0, 22.2)"] },
+      { id: "rand_36ac_mixed_s85", tier: "rand", mode: "324ac · 36机随机异构", rows: ["324/324 (100%, c0, e0, pf0, 7.3)", "324/324 (100%, c0, e0, pf0, 13.9)", "324/324 (100%, c0, e0, pf0, 11.8)"] },
+      { id: "rand_50ac_mixed_s85", tier: "rand", mode: "450ac · 50机随机异构", rows: ["441/450 (98.0%, c2, u7, pf0, 8.8)", "442/450 (98.2%, c0!, e0, u8, 17.5)", "442/450 (98.2%, c0!, e0, u8, 12.1)"] },
+      { id: "rand_64ac_mixed_s85", tier: "rand", mode: "576ac · 64机随机异构", rows: ["575/576 (99.8%, c0, u1, pf0, 11.1)", "576/576 (100%!, c0!, e0, pf0, 23.5)", "574/576 (99.7%, c0!, e1, u1, 17.4)"] },
+      { id: "rand_80ac_mixed_s85", tier: "rand", mode: "720ac · 80机随机异构", rows: ["720/720 (100%, c0, e0, pf0, 13.6)", "720/720 (100%, c0, e0, pf0, 26.8)", "720/720 (100%, c0, e0, pf0, 18.9)"] }
+    ];
+
+    function renderFullTable(filter = "all") {
+      const tbody = document.getElementById("full-results-tbody");
+      tbody.innerHTML = ALL_CELLS.filter(c => filter === "all" || c.tier === filter).map(c => `
+        <tr class="hover:bg-[var(--background)]">
+          <td class="py-2 pr-3 font-mono font-medium text-[var(--foreground)]">${c.id}</td>
+          <td class="py-2 pr-3 text-[var(--muted-foreground)]">${c.mode}</td>
+          <td class="py-2 pr-3 text-[var(--muted-foreground)]">${c.rows[0]}</td>
+          <td class="py-2 pr-3 font-medium text-[var(--foreground)]">${c.rows[1]}</td>
+          <td class="py-2 font-medium text-[var(--foreground)]">${c.rows[2]}</td>
+        </tr>
+      `).join("");
+    }
+    document.querySelectorAll("#table-filter-btns button").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll("#table-filter-btns button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderFullTable(btn.dataset.filter);
+      };
+    });
+
+    // =========================================================================
+    // 7. SCROLLSPY & THEME SYNC
+    // =========================================================================
+    const tocLinks = Array.from(document.querySelectorAll("#toc-nav a"));
+    const sections = tocLinks.map(a => document.querySelector(a.getAttribute("href")));
+    function updateScrollSpy() {
+      let idx = 0;
+      const y = window.scrollY + 120;
+      sections.forEach((sec, i) => { if (sec && sec.offsetTop <= y) idx = i; });
+      tocLinks.forEach((a, i) => a.classList.toggle("active", i === idx));
+    }
+    window.addEventListener("scroll", updateScrollSpy, { passive: true });
+    window.addEventListener("themechange", () => { drawScenarioCanvas(); renderEvolutionCurve(); });
+
+    renderScenarioButtons();
+    renderScenarioDetail();
+    renderLosses();
+    renderEvolutionCurve();
+    renderBarChart();
+    renderFullTable("all");
+    updateScrollSpy();
+    requestAnimationFrame(animLoop);
+  </script>
+</body>
+</html>
