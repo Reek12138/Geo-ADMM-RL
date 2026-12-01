@@ -105,9 +105,19 @@ def _measure_steps(actor, directory, args, device, family, iterations):
         projection_options["observe_residuals"] = exchange.observe_residuals
     if getattr(args, "admm_schedule", "jacobi") == "colored":
         projection_options["colored_updates"] = True
-    if getattr(args, "infeasible_heading_escape", False):
+    s8_shield = getattr(args, "s8_shield", False)
+    if getattr(args, "infeasible_heading_escape", False) or s8_shield:
         projection_options["infeasible_heading_escape"] = True
-    gap_horizontal_progress = getattr(args, "gap_mpc_horizontal_progress", False)
+    heterogeneous_safety = getattr(args, "heterogeneous_safety", False) or s8_shield
+    align_safety_horizon = getattr(args, "align_safety_horizon", False) or s8_shield
+    emergency_3d = getattr(args, "emergency_3d_escape", False) or s8_shield
+    if align_safety_horizon:
+        projection_options["horizon"] = profile.horizon_seconds
+    if emergency_3d:
+        projection_options["emergency_3d_escape_enabled"] = True
+    if s8_shield:
+        projection_options["s8_shield"] = True
+    gap_horizontal_progress = getattr(args, "gap_mpc_horizontal_progress", False) or s8_shield
     cfg = WorkerConfig(1, args.aircraft, 0.05, args.control_dt, args.max_steps, args.seed, True, family,
                        not args.control_frame_diagnostics,
                        timed_departures=getattr(args, "timed_departures", False),
@@ -120,7 +130,8 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                        include_potential=not getattr(args, "without_potential_edges", False),
                        airspace_half_km=getattr(args, "airspace_half_km", 150.0),
                        horizon_seconds=profile.horizon_seconds,
-                       fleet_profile=validate_fleet_profile(getattr(args, "fleet_profile", "b737")))
+                       fleet_profile=validate_fleet_profile(getattr(args, "fleet_profile", "b737")),
+                       include_kinematics=heterogeneous_safety)
     directory.mkdir()
     env = NativeWorkers(args.seeds, cfg, directory, device, seed_stride=1)
     try:
@@ -159,8 +170,11 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 tuning = None
                 if not getattr(args, "cold_start_admm", False):
                     tuning = output.consensus_inputs
-                call_opts = (dict(projection_options, nodes=graph[0])
-                             if projection_options.get("infeasible_heading_escape") else projection_options)
+                call_opts = dict(projection_options)
+                if projection_options.get("infeasible_heading_escape") or emergency_3d:
+                    call_opts["nodes"] = graph[0]
+                if heterogeneous_safety and env.aircraft_kinematics is not None:
+                    call_opts["kinematics"] = env.aircraft_kinematics
                 commands, _ = project(action, env.physical, graph[2], graph[3], tuning, iterations,
                                       args.admm_fallback, by_component=args.component_projection,
                                       vertical_heading=args.vertical_heading,
@@ -170,13 +184,28 @@ def _measure_steps(actor, directory, args, device, family, iterations):
                 # Zero increments leave the last advertised targets selected in BlueSky.
                 commands = torch.zeros_like(commands)
             elif iterations and gap_mpc is not None:
+                gap_horizon = profile.horizon_seconds if align_safety_horizon else None
                 route_heading = corridor_recovery_heading(
-                    graph[0], previous_cross_track, args.control_dt, recover_off_course=gap_horizontal_progress,
+                    graph[0], previous_cross_track, args.control_dt,
+                    recover_off_course=gap_horizontal_progress,
+                    **(dict(horizon=gap_horizon) if gap_horizon is not None else {}),
+                    s8_shield=s8_shield,
                 )
+                gap_kwargs = {}
+                if gap_horizon is not None:
+                    gap_kwargs["horizon"] = gap_horizon
+                    gap_kwargs["align_horizon"] = True
+                if heterogeneous_safety and env.aircraft_kinematics is not None:
+                    gap_kwargs["kinematics"] = env.aircraft_kinematics
+                if emergency_3d:
+                    gap_kwargs["emergency_3d_escape_enabled"] = True
+                if s8_shield:
+                    gap_kwargs["s8_shield"] = True
                 commands, before, after = plan_gap_maneuver(
                     env.physical, graph[-1] & live.unsqueeze(-1), commands, route_heading=route_heading,
                     horizontal_progress=gap_horizontal_progress,
-                    nodes=graph[0] if gap_horizontal_progress else None,
+                    nodes=graph[0] if (gap_horizontal_progress or emergency_3d or s8_shield) else None,
+                    **gap_kwargs,
                 )
                 adjusted = commands.abs().amax(dim=-1).gt(1e-5).sum(dim=-1)
                 observations = torch.stack((live.long(), adjusted, before, after), dim=-1)
@@ -372,6 +401,10 @@ def compare(args):
         "exact_layer_forecast": getattr(args, "exact_layer_forecast", False),
         "joint_layer_search": getattr(args, "joint_layer_search", False),
         "joint_layer_reserve_m": getattr(args, "joint_layer_reserve", 0.0),
+        "heterogeneous_safety": getattr(args, "heterogeneous_safety", False) or getattr(args, "s8_shield", False),
+        "align_safety_horizon": getattr(args, "align_safety_horizon", False) or getattr(args, "s8_shield", False),
+        "emergency_3d_escape": getattr(args, "emergency_3d_escape", False) or getattr(args, "s8_shield", False),
+        "s8_shield": getattr(args, "s8_shield", False),
         "parallel_pairs": parallel_pairs,
         "airspace_half_km": airspace_half_km,
         "timed_departures": getattr(args, "timed_departures", False),
@@ -482,6 +515,14 @@ def build_parser():
                         help="Enable Tier-3 symmetric heading escape for aircraft left unresolved by speed/altitude/layer search")
     parser.add_argument("--gap-mpc-horizontal-progress", action="store_true",
                         help="Break co-altitude gap-MPC vertical shortfall ties using horizontal CPA penetration reduction")
+    parser.add_argument("--heterogeneous-safety", action="store_true",
+                        help="Use per-aircraft kinematics (climb rate, CAS bounds, bank limit) in ADMM, layer search, and gap-MPC")
+    parser.add_argument("--align-safety-horizon", action="store_true",
+                        help="Dynamically align safety lookahead horizon with active profile horizon (120-200 s) and guard long-range gap turns")
+    parser.add_argument("--emergency-3d-escape", action="store_true",
+                        help="Enable last-24s multi-axis 3D TCAS-RA emergency fallback strictly when single-axis plans retain an imminent 3D collision")
+    parser.add_argument("--s8-shield", action="store_true",
+                        help="Enable full S8 Shield: S7 kinematics/horizon/3D-escape + geodesic +220m buffer + 4-stack lattice/micro-nudges + anti-oscillation + tighter corridor guard")
     parser.add_argument("--ablation", action="store_true")
     parser.add_argument("--navdata-archive", type=Path)
     parser.add_argument("--navdata", type=Path, help="Reuse a navigation cache from the same native checkout and runtime")

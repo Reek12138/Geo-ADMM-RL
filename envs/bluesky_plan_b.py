@@ -236,11 +236,43 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
         exit_route = start.active & ~collision & ~arrival & (cross_track > 20.0)
         return collision, arrival, exit_route
 
+    def _filter_entry_gate(self, state, due):
+        """Hold due wave releases at the entry gate whenever live or peer traffic is within 8 km / 6.5 km 18s CPA."""
+        if not due.any():
+            return due
+        cfg = self.cfg
+        metre_lon = METRES_PER_DEGREE * cos(cfg.center_lat * RADIANS)
+        x = (state.lon - cfg.center_lon) * metre_lon
+        y = (state.lat - cfg.center_lat) * METRES_PER_DEGREE
+        angle = state.hdg * RADIANS
+        due_e = state.tas * angle.sin()
+        due_n = state.tas * angle.cos()
+        other_e = torch.where(state.active, state.gseast, due_e)
+        other_n = torch.where(state.active, state.gsnorth, due_n)
+        dx = x.unsqueeze(-1) - x.unsqueeze(-2)
+        dy = y.unsqueeze(-1) - y.unsqueeze(-2)
+        dvx = due_e.unsqueeze(-1) - other_e.unsqueeze(-2)
+        dvy = due_n.unsqueeze(-1) - other_n.unsqueeze(-2)
+        dist = torch.hypot(dx, dy)
+        vv = (dvx * dvx + dvy * dvy).clamp_min(1e-6)
+        t_cpa = (-(dx * dvx + dy * dvy) / vv).clamp(0.0, 18.0)
+        cpa = torch.hypot(dx + dvx * t_cpa, dy + dvy * t_cpa)
+        v_sep = cfg.collision_v_ft * FT - 1e-3
+        in_vert = ((state.alt.unsqueeze(-1) - state.alt.unsqueeze(-2)).abs() < v_sep) | (
+            (state.alt.unsqueeze(-1) - state.sel_alt.unsqueeze(-2)).abs() < v_sep
+        )
+        unsafe = in_vert & ((dist < 8000.0) | (cpa < 6500.0)) & self.distinct
+        blocked_live = (unsafe & state.active.unsqueeze(-2)).any(dim=-1)
+        slots = torch.arange(due.shape[-1], device=due.device)
+        earlier = slots.unsqueeze(-1) > slots.unsqueeze(-2)
+        blocked_peer = (unsafe & due.unsqueeze(-2) & earlier).any(dim=-1)
+        return due & ~(blocked_live | blocked_peer)
+
     def step(self, actions):
         # Keep the original kernel path for historical throughput comparisons.
         groups = self.event_checks_per_decision
         heterogeneous = self.kinematics is not None
-        if (self.family not in ("full_mixture", "complex_mixture", "universal_mixture") and not heterogeneous
+        if (self.family not in ("full_mixture", "complex_mixture", "universal_mixture", "real_airspace_mixture") and not heterogeneous
                 and groups == 1 and not (self.audit_physics or self.native_contact_tolerance)):
             return super().step(actions)
         self.distinct = ~torch.eye(actions.shape[-2], dtype=torch.bool, device=self.device)
@@ -262,7 +294,11 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
             # Changing contact sampling should not also shift the scheduled traffic.
             if self.timed_departures and (self.audit_physics or group + 1 == groups):
                 elapsed = (self.step_counts * self.substeps + (group + 1) * ticks) * self.cfg.sim_dt
-                launched = self.pending & (self.departures <= elapsed.unsqueeze(-1))
+                due = self.pending & (self.departures <= elapsed.unsqueeze(-1))
+                launched = self._filter_entry_gate(state, due)
+                deferred = due & ~launched
+                if deferred.any():
+                    self.departures = torch.where(deferred, elapsed.unsqueeze(-1) + 6.0, self.departures)
                 self.pending = self.pending & ~launched
                 self.launched_aircraft += launched.sum()
                 angle = state.hdg * RADIANS
@@ -301,6 +337,16 @@ class GeoTorchBlueSky(TorchVecAirspaceEnv):
             far_conflict_observation=self.far_conflict_observation,
             selected_altitude_observation=self.selected_altitude_observation,
         )
+
+    @property
+    def aircraft_kinematics(self):
+        """Return `[E, N, 4]` float32 tensor: `[vs_def_mps, cas_min_mps, cas_max_mps, bank_rad]`."""
+        if self.kinematics is None:
+            return None
+        k = self.kinematics
+        return torch.stack((
+            k["vs_def_mps"], k["cas_min_mps"], k["cas_max_mps"], torch.atan(k["tan_bank"]),
+        ), dim=-1).float()
 
     def get_observations(self):
         n_envs = self.state.lat.shape[0]

@@ -9,7 +9,10 @@ import torch
 from torch.nn import functional as F
 
 from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE, ObservationProfile
-from envs.bluesky_safety import PhysicalState, _directional_heading, coordination_loss, expected_mode_risk, lookahead_risk
+from envs.bluesky_safety import (
+    PhysicalState, _directional_heading, coordination_loss, expected_mode_risk, lookahead_risk,
+    upstream_decongestion_risk,
+)
 from models.graphformer import Actor, TwinCritic, mirror_observations
 
 
@@ -720,7 +723,9 @@ class TD3:
                  actor_risk_horizontal_margin=0.0, actor_risk_topk=3, actor_risk_heading_scale=1.0,
                  actor_architecture=None, anchor_architecture=None, anchor_equivariant=False,
                  critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False,
-                 corridor_barrier_weight=0.0, safe_hold_weight=0.0):
+                 corridor_barrier_weight=0.0, safe_hold_weight=0.0,
+                 upstream_congestion_weight=0.0, upstream_hub_threshold=2.2,
+                 upstream_speed_alt_only=False):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -820,6 +825,9 @@ class TD3:
         self.critic_short_scale_weight = float(critic_short_scale_weight)
         self.corridor_barrier_weight = float(corridor_barrier_weight)
         self.safe_hold_weight = float(safe_hold_weight)
+        self.upstream_congestion_weight = float(upstream_congestion_weight)
+        self.upstream_hub_threshold = float(upstream_hub_threshold)
+        self.upstream_speed_alt_only = bool(upstream_speed_alt_only)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -1029,6 +1037,14 @@ class TD3:
                                               horizontal_margin=self.actor_risk_horizontal_margin,
                                               topk_neighbors=self.actor_risk_topk)
                     actor_loss = actor_loss + self.raw_risk_weight * _active_mean(risk, active)
+                if self.upstream_congestion_weight > 0.0:
+                    controls_u = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
+                    u_risk = upstream_decongestion_risk(
+                        batch.physical, active, policy.logits.softmax(dim=-1), controls_u,
+                        hub_threshold=self.upstream_hub_threshold,
+                        speed_alt_only=self.upstream_speed_alt_only,
+                    )
+                    actor_loss = actor_loss + self.upstream_congestion_weight * _active_mean(u_risk, active)
                 saturated = None
                 if self.lnav_heading_max_overlap_degree > 0 and (
                     self.saturated_projection_scale < 1.0 or self.saturated_mode_floor_weight > 0.0

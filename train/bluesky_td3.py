@@ -63,7 +63,7 @@ def _environment(args, device):
         names = ("axmax_mps2", "bank_def_rad", "vs_def_mps")
         perf = B737PerfConfig(**{name: measured[name] for name in names})
     return GeoTorchBlueSky(config, family=args.family, perf=perf, timed_departures=args.timed_departures,
-                          audit_physics=bool(args.collision_critic_weight and args.family not in ("full_mixture", "complex_mixture", "universal_mixture")
+                          audit_physics=bool(args.collision_critic_weight and args.family not in ("full_mixture", "complex_mixture", "universal_mixture", "real_airspace_mixture")
                                              and args.event_checks_per_decision == 1),
                           detection_metres=1000 * args.detection_km, geodesic_navigation=args.geodesic_navigation,
                           correlated_yaw=args.correlated_yaw, cross_track_observation=args.cross_track_observation,
@@ -230,6 +230,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                           topology_fraction=getattr(args, "topology_replay_fraction", 0.25),
                           actor_collision_fraction=getattr(args, "actor_collision_replay_fraction", 0.0),
                           balance_protection_events=getattr(args, "balance_protection_terminal_replay", False))
+    s8_shield = getattr(args, "s8_shield", False)
+    align_h = getattr(args, "align_safety_horizon", False) or s8_shield
+    het_safety = getattr(args, "heterogeneous_safety", False) or s8_shield
+    safety_horizon = args.lookahead_horizon if align_h else None
     project = partial(protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
                       by_component=args.component_projection, vertical_heading=args.vertical_heading,
                       directional_heading=args.directional_heading, extra_rounds=args.dense_extra_rounds,
@@ -238,7 +242,8 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                       early_layer_search=getattr(args, "early_layer_search", False),
                       exact_layer_forecast=getattr(args, "exact_layer_forecast", False),
                       preserve_imminent_clearance=getattr(args, "preserve_imminent_clearance", False),
-                      joint_layer_reserve=args.joint_layer_reserve)
+                      joint_layer_reserve=args.joint_layer_reserve,
+                      horizon=safety_horizon, s8_shield=s8_shield, emergency_3d_escape_enabled=False)
     distill_zero_project = partial(
         protected_command, iterations=args.admm_k, fallback=args.admm_fallback,
         by_component=args.component_projection, vertical_heading=args.vertical_heading,
@@ -248,6 +253,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         exact_layer_forecast=getattr(args, "exact_layer_forecast", False),
         preserve_imminent_clearance=getattr(args, "preserve_imminent_clearance", False),
         joint_layer_reserve=args.joint_layer_reserve,
+        horizon=safety_horizon, s8_shield=s8_shield, emergency_3d_escape_enabled=False,
     )
     gap_margin = getattr(args, "batched_layer_margin", 0.0) or 6.0
 
@@ -255,7 +261,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         return torch.zeros_like(proposal[..., 4:])
 
     def _mpc_gap_projector(proposal, physical, adjacency, active):
-        commands, _, _ = plan_gap_maneuver(physical, active, proposal[..., 4:], margin=gap_margin)
+        gap_opts = dict(horizon=safety_horizon, align_horizon=True) if safety_horizon is not None else {}
+        if s8_shield:
+            gap_opts.update(s8_shield=True, emergency_3d_escape_enabled=False)
+        commands, _, _ = plan_gap_maneuver(physical, active, proposal[..., 4:], margin=gap_margin, **gap_opts)
         return commands
 
     gap_projector = None
@@ -285,7 +294,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
     critic_events = torch.zeros(len(REPLAY_EVENTS), dtype=torch.long, device=device)
     actor_events = torch.zeros_like(critic_events)
     sampled_topology = torch.zeros((len(MIXTURE_NAMES), 9), dtype=torch.long, device=device)
-    mixed_traffic = args.family in ("full_mixture", "complex_mixture", "universal_mixture")
+    mixed_traffic = args.family in ("full_mixture", "complex_mixture", "universal_mixture", "real_airspace_mixture")
     outcomes_by_traffic = torch.zeros((len(MIXTURE_NAMES), len(initial_counts)), dtype=torch.long, device=device)
     unprotected = None
     step_unprotected_fraction = getattr(args, "unprotected_step_fraction", 0.0)
@@ -388,6 +397,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                            for chunk, bias in zip(chunks, noise_chunks, strict=True)]
         action, *consensus = [torch.cat(tensors) for tensors in zip(*predictions, strict=True)]
         physical = environment.physical
+        step_kin = getattr(environment, "aircraft_kinematics", None) if het_safety else None
         executed = action[..., 4:]
         feasible = torch.zeros_like(graph[-1])
         aircraft_feasible = feasible
@@ -403,9 +413,10 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             if per_aircraft_distill_feasible:
                 executed, feasible, aircraft_feasible = project(
                     action, physical, graph[2], graph[3], consensus, return_aircraft_feasible=True,
+                    kinematics=step_kin,
                 )
             else:
-                executed, feasible = project(action, physical, graph[2], graph[3], consensus)
+                executed, feasible = project(action, physical, graph[2], graph[3], consensus, kinematics=step_kin)
                 aircraft_feasible = feasible
             safety_override = graph[-1]
             if equivariant_distill_teacher:
@@ -427,15 +438,21 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                 if per_aircraft_distill_feasible:
                     teacher, _, distill_ok = teacher_proj(
                         teacher_action, physical, graph[2], graph[3], teacher_consensus,
-                        return_aircraft_feasible=True, tie_colors=obs_colors,
+                        return_aircraft_feasible=True, tie_colors=obs_colors, kinematics=step_kin,
                     )
                 else:
                     teacher, distill_ok = teacher_proj(
                         teacher_action, physical, graph[2], graph[3], teacher_consensus, tie_colors=obs_colors,
+                        kinematics=step_kin,
                     )
                 if distill_heading_escape:
                     escaped = _infeasible_heading_escape(
                         PhysicalState(*physical), teacher, graph[3], distill_ok, imminent_horizon=120.0, nodes=graph[0],
+                        horizon=safety_horizon if safety_horizon is not None else SCALE.horizon,
+                        kinematics=step_kin,
+                        horizontal_buffer=220.0 if s8_shield else 0.0,
+                        wall_threshold=0.78 if s8_shield else 0.85,
+                        wall_horizon_s=55.0 if s8_shield else 45.0,
                     )
                     lnav_blocked = graph[0][..., 8] > 0.5
                     if lnav_max_overlap > 0:
@@ -455,11 +472,22 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
             executed = torch.zeros_like(executed)
             teacher = executed
         elif args.admm_k and gap_policy == "mpc":
-            route_heading = (corridor_recovery_heading(graph[0], previous_cross_track, args.control_dt)
-                             if use_corridor_recovery else None)
+            gap_extra = dict(kinematics=step_kin)
+            if safety_horizon is not None:
+                gap_extra["horizon"] = safety_horizon
+                gap_extra["align_horizon"] = True
+            if s8_shield:
+                gap_extra["s8_shield"] = True
+                gap_extra["emergency_3d_escape_enabled"] = False
+            route_heading = (corridor_recovery_heading(
+                graph[0], previous_cross_track, args.control_dt,
+                **(dict(horizon=safety_horizon) if safety_horizon is not None else {}),
+                s8_shield=s8_shield,
+            ) if use_corridor_recovery else None)
             executed, _, _, in_conflict, gap_feasible = plan_gap_maneuver(
                 physical, graph[3], executed, margin=gap_margin, route_heading=route_heading,
                 return_conflict_mask=True, return_feasible_mask=True,
+                nodes=graph[0] if s8_shield else None, **gap_extra,
             )
             safety_override = graph[-1] & in_conflict
             if equivariant_distill_teacher and distill_gap_mpc:
@@ -476,7 +504,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
                     physical, graph[3], gap_proposal, margin=teacher_gap_margin, route_heading=route_heading,
                     return_conflict_mask=True, return_feasible_mask=True, tie_colors=obs_colors,
                     horizontal_progress=distill_heading_escape, imminent_horizon=120.0,
-                    nodes=graph[0] if distill_heading_escape else None,
+                    nodes=graph[0] if (distill_heading_escape or s8_shield) else None, **gap_extra,
                 )
                 gap_hdg_escaped = torch.zeros_like(graph[-1])
                 if distill_heading_escape:
@@ -704,7 +732,7 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
 def train(args, *, monitor=None):
     if args.initialize_critic and not args.initialize:
         raise ValueError("Critic initialization needs an input checkpoint via --initialize")
-    is_mixture = args.family in ("full_mixture", "complex_mixture", "universal_mixture")
+    is_mixture = args.family in ("full_mixture", "complex_mixture", "universal_mixture", "real_airspace_mixture")
     if args.timed_departures and not is_mixture:
         raise ValueError("Timed departures require the full or complex mixture")
     if args.correlated_yaw and not is_mixture:
@@ -992,6 +1020,9 @@ def train(args, *, monitor=None):
                   raw_collision_critic=getattr(args, "raw_collision_critic", False),
                   corridor_barrier_weight=getattr(args, "corridor_barrier_weight", 0.0),
                   safe_hold_weight=getattr(args, "safe_hold_weight", 0.0),
+                  upstream_congestion_weight=getattr(args, "upstream_congestion_weight", 0.0),
+                  upstream_hub_threshold=getattr(args, "upstream_hub_threshold", 2.2),
+                  upstream_speed_alt_only=getattr(args, "upstream_speed_alt_only", False),
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1173,6 +1204,18 @@ def build_parser():
                         help="Smooth mirror-even actor lookahead barrier preventing heading turns toward the 20 km corridor wall")
     parser.add_argument("--safe-hold-weight", type=float, default=0.0,
                         help="Mirror-even mode-0 HOLD regularizer strictly for conflict-free on-route inner-corridor aircraft")
+    parser.add_argument("--upstream-congestion-weight", type=float, default=0.0,
+                        help="Differentiable long-horizon (90-180 s) upstream decongestion & multi-aircraft hub-crowding actor loss")
+    parser.add_argument("--upstream-hub-threshold", type=float, default=2.2,
+                        help="Neighbor count threshold above which multi-aircraft hub crowding is penalized in upstream decongestion loss")
+    parser.add_argument("--upstream-speed-alt-only", action="store_true",
+                        help="Axis-decoupled v8.0 upstream decongestion: zero heading gradients while retaining full speed & altitude gradients")
+    parser.add_argument("--heterogeneous-safety", action="store_true",
+                        help="Thread per-aircraft kinematics into rollout safety projection and gap-MPC")
+    parser.add_argument("--align-safety-horizon", action="store_true",
+                        help="Align rollout safety projection and gap-MPC horizon with --lookahead-horizon")
+    parser.add_argument("--s8-shield", action="store_true",
+                        help="Use S8 geodesic-buffered 4-stack-optimal safety projection & gap-MPC teacher during training rollouts")
     parser.add_argument("--control-dt", type=float, default=6.0)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--decisions", type=int, default=100)

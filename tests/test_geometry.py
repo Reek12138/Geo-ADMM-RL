@@ -3834,6 +3834,7 @@ def test_v6_corridor_guard_barrier_and_universal_curriculum(tmp_path):
     assert torch.isfinite(c1) and torch.isfinite(c2) and a2 is not None and torch.isfinite(a2)
 
 
+
 def test_s61_colinear_inward_tiebreak_and_safe_lnav_recovery():
     from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE
     from envs.bluesky_safety import PhysicalState, _infeasible_heading_escape
@@ -3915,6 +3916,392 @@ def test_s61_colinear_inward_tiebreak_and_safe_lnav_recovery():
     c1, _ = learner.update(rb)
     c2, a2 = learner.update(rb)
     assert torch.isfinite(c1) and torch.isfinite(c2) and a2 is not None and torch.isfinite(a2)
+
+
+def test_s7_shield_and_v7_upstream_decongestion(tmp_path):
+    from math import radians
+    from core.layer_search import layer_clearance
+    from core.native_vertical import altitude_paths
+    from envs.bluesky_graph import CROSS_TRACK_NODE_FEATURE
+    from envs.bluesky_safety import (
+        PhysicalState, accelerated_vertical_clearance, emergency_3d_escape,
+        protected_command, upstream_decongestion_risk,
+    )
+    from eval.admm_gap_mpc import plan_gap_maneuver
+    from eval.bluesky_pair import build_parser as pair_parser
+    from models.graphformer import mirror_observations
+    from train.bluesky_td3 import build_parser as train_parser
+    from train.td3 import Rollout, TD3
+
+    # 1. S7.1: Heterogeneous vertical rate in altitude_paths, layer_clearance, and accelerated_vertical_clearance
+    h = torch.tensor([[0.0, 0.0]])
+    vs = torch.zeros((1, 2))
+    sel = torch.zeros((1, 2))
+    cmds = torch.tensor([[[1.0], [0.0]]])
+    fast_path = altitude_paths(h[0], vs[0], sel[0], cmds[0], 240, vertical_rate=torch.tensor([7.62, 7.62]))
+    slow_path = altitude_paths(h[0], vs[0], sel[0], cmds[0], 240, vertical_rate=torch.tensor([5.60, 5.60]))
+    assert float(slow_path[0, 0, -1]) < float(fast_path[0, 0, -1]) - 15.0
+
+    tgt = torch.tensor([[[91.44], [0.0]]])
+    lo = torch.tensor([[[0.0, 12.0], [12.0, 0.0]]])
+    hi = torch.tensor([[[0.0, 14.0], [14.0, 0.0]]])
+    c_fast = layer_clearance(h, vs, tgt, lo, hi, accelerated=True, vertical_rate=torch.tensor([[7.62, 7.62]]))
+    c_slow = layer_clearance(h, vs, tgt, lo, hi, accelerated=True, vertical_rate=torch.tensor([[5.60, 5.60]]))
+    assert float(c_slow[0, 0, 1, 0, 0]) < float(c_fast[0, 0, 1, 0, 0]) - 15.0
+    avc_slow = accelerated_vertical_clearance(
+        h, vs, tgt[..., 0], h, vs, tgt[..., 0], lo, hi,
+        rate_a=torch.tensor([[5.60, 5.60]]), rate_b=torch.tensor([[5.60, 5.60]]),
+    )
+    torch.testing.assert_close(avc_slow[0, 0, 1], c_slow[0, 0, 1, 0, 0], atol=1e-4, rtol=1e-4)
+
+    # 2. S7.2: Horizon alignment catches a 165 s conflict missed by 120 s
+    pos_far = torch.tensor([[[0.0, 0.0, 91.44], [61_050.0, 0.0, 91.44]]])  # closing 370 m/s -> CPA at 165 s
+    dir_far = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    spd_far = torch.full((1, 2), 185.0)
+    vs_far = torch.zeros((1, 2))
+    phys_far = (pos_far, dir_far, spd_far, vs_far, spd_far, spd_far, pos_far[..., 2].clone())
+    act2 = torch.ones((1, 2), dtype=torch.bool)
+    _, hc_120, _ = plan_gap_maneuver(phys_far, act2, torch.zeros((1, 2, 3)))
+    cmd_200, hc_200, pc_200 = plan_gap_maneuver(
+        phys_far, act2, torch.zeros((1, 2, 3)), horizon=200.0, align_horizon=True,
+    )
+    assert int(hc_120) == 0 and int(hc_200) == 1 and int(pc_200) == 0
+    assert cmd_200[..., 1].abs().sum() > 0.5
+
+    # 3. S7.3: Emergency 3D escape: zero-op when safe, resolves imminent collision, exact mirror equivariance
+    pos_safe = torch.tensor([[[0.0, 0.0, 91.44], [25_000.0, 0.0, 91.44]]])  # ~67 s away (> 36 s)
+    phys_safe = (pos_safe, dir_far, spd_far, vs_far, spd_far, spd_far, pos_safe[..., 2].clone())
+    ctrl0 = torch.tensor([[[0.1, 0.0, 0.0], [0.0, 0.0, 0.0]]])
+    out_safe = emergency_3d_escape(PhysicalState(*phys_safe), ctrl0, act2)
+    assert torch.equal(out_safe, ctrl0)
+
+    # Imminent (~18 s) sandwiched conflict with asymmetric lateral offset (1200 m)
+    pos_em = torch.tensor([[
+        [0.0, 0.0, 152.4],
+        [6660.0, 1200.0, 152.4],
+        [6660.0, 1200.0, 304.8],
+        [6660.0, 1200.0, 0.0],
+    ]])
+    dir_em = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0]]])
+    spd4 = torch.full((1, 4), 185.0)
+    vs4 = torch.zeros((1, 4))
+    phys_em = (pos_em, dir_em, spd4, vs4, spd4, spd4, pos_em[..., 2].clone())
+    act4 = torch.ones((1, 4), dtype=torch.bool)
+    kin4 = torch.tensor([[[5.85, 102.9, 154.3, radians(20.0)]] * 4])
+    esc_em = emergency_3d_escape(PhysicalState(*phys_em), torch.zeros((1, 4, 3)), act4, kinematics=kin4)
+    assert esc_em[0, 0].abs().sum() > 0.5  # must take emergency escape!
+    # Mirror X (east-west reflection) -> heading flips sign identically, speed & alt identical!
+    pos_em_m = pos_em.clone(); pos_em_m[..., 0] *= -1
+    dir_em_m = dir_em.clone(); dir_em_m[..., 0] *= -1
+    phys_em_m = (pos_em_m, dir_em_m, spd4, vs4, spd4, spd4, pos_em_m[..., 2].clone())
+    esc_em_m = emergency_3d_escape(PhysicalState(*phys_em_m), torch.zeros((1, 4, 3)), act4, kinematics=kin4)
+    torch.testing.assert_close(esc_em[..., :2], esc_em_m[..., :2], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(esc_em[..., 2], -esc_em_m[..., 2], atol=1e-5, rtol=1e-5)
+
+    # Full protected_command + plan_gap_maneuver with all S7 flags: exact mirror equivariance
+    adj4 = ~torch.eye(4, dtype=torch.bool).unsqueeze(0)
+    act7 = torch.zeros((1, 4, 7)); act7[..., 0] = 1.0
+    p_orig, _ = protected_command(
+        act7, phys_em, adj4, act4, None, 2, 0, directional_heading=True, batched_layer_search=True,
+        infeasible_heading_escape=True, horizon=180.0, kinematics=kin4, emergency_3d_escape_enabled=True,
+    )
+    p_mir, _ = protected_command(
+        act7, phys_em_m, adj4, act4, None, 2, 0, directional_heading=True, batched_layer_search=True,
+        infeasible_heading_escape=True, horizon=180.0, kinematics=kin4, emergency_3d_escape_enabled=True,
+    )
+    torch.testing.assert_close(p_orig[..., :2], p_mir[..., :2], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(p_orig[..., 2], -p_mir[..., 2], atol=1e-5, rtol=1e-5)
+
+    g_orig, _, _ = plan_gap_maneuver(
+        phys_em, act4, torch.zeros((1, 4, 3)), horizontal_progress=True,
+        horizon=180.0, align_horizon=True, kinematics=kin4, emergency_3d_escape_enabled=True,
+    )
+    g_mir, _, _ = plan_gap_maneuver(
+        phys_em_m, act4, torch.zeros((1, 4, 3)), horizontal_progress=True,
+        horizon=180.0, align_horizon=True, kinematics=kin4, emergency_3d_escape_enabled=True,
+    )
+    torch.testing.assert_close(g_orig[..., :2], g_mir[..., :2], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(g_orig[..., 2], -g_mir[..., 2], atol=1e-5, rtol=1e-5)
+
+    # Exact symmetric centerline emergency tie -> heading must remain 0.0 (zero mirror bias!)
+    pos_sym = torch.tensor([[[0.0, 0.0, 152.4], [0.0, 6660.0, 152.4], [0.0, 6660.0, 304.8], [0.0, 6660.0, 0.0]]])
+    dir_sym = torch.tensor([[[0.0, 1.0], [0.0, -1.0], [0.0, -1.0], [0.0, -1.0]]])
+    phys_sym = (pos_sym, dir_sym, spd4, vs4, spd4, spd4, pos_sym[..., 2].clone())
+    esc_sym = emergency_3d_escape(PhysicalState(*phys_sym), torch.zeros((1, 4, 3)), act4)
+    assert float(esc_sym[0, 0, 2]) == 0.0
+
+    # 4. v7 upstream_decongestion_risk: mirror invariance, hub > sparse, smooth gradients, TD3 update & CLI flags
+    angles = torch.linspace(0.0, 2.0 * torch.pi * 4 / 5, 5)
+    dist0 = 185.0 * 150.0  # all 5 converge on origin at t = 150 s!
+    pos_hub = torch.stack((dist0 * angles.cos(), dist0 * angles.sin(), torch.full_like(angles, 152.4)), dim=-1).unsqueeze(0)
+    dir_hub = torch.stack((-angles.cos(), -angles.sin()), dim=-1).unsqueeze(0)
+    spd5 = torch.full((1, 5), 185.0)
+    vs5 = torch.zeros((1, 5))
+    phys_hub = (pos_hub, dir_hub, spd5, vs5, spd5, spd5, pos_hub[..., 2].clone())
+    act5 = torch.ones((1, 5), dtype=torch.bool)
+    probs5 = torch.full((1, 5, 4), 0.25, requires_grad=True)
+    ctrls5 = torch.zeros((1, 5, 3), requires_grad=True)
+    u_hub = upstream_decongestion_risk(phys_hub, act5, probs5, ctrls5)
+    assert torch.isfinite(u_hub).all() and float(u_hub.mean()) > 0.5
+    u_hub.mean().backward()
+    assert ctrls5.grad is not None and torch.isfinite(ctrls5.grad).all() and float(ctrls5.grad.abs().sum()) > 1e-4
+    # Mirror invariance of upstream_decongestion_risk
+    pos_hm = pos_hub.clone(); pos_hm[..., 0] *= -1
+    dir_hm = dir_hub.clone(); dir_hm[..., 0] *= -1
+    phys_hm = (pos_hm, dir_hm, spd5, vs5, spd5, spd5, pos_hm[..., 2].clone())
+    c_test = torch.tensor([[[0.4, 0.2, 0.5], [-0.3, -0.1, -0.4], [0.1, 0.0, 0.2], [0.0, 0.3, -0.2], [-0.2, 0.0, 0.3]]])
+    c_test_m = c_test.clone(); c_test_m[..., 2] *= -1
+    u_orig = upstream_decongestion_risk(phys_hub, act5, probs5.detach(), c_test)
+    u_mir = upstream_decongestion_risk(phys_hm, act5, probs5.detach(), c_test_m)
+    torch.testing.assert_close(u_orig, u_mir, atol=1e-5, rtol=1e-5)
+    # Sparse diverging traffic has near-zero upstream risk
+    phys_div = (pos_hub, -dir_hub, spd5, vs5, spd5, spd5, pos_hub[..., 2].clone())
+    u_div = upstream_decongestion_risk(phys_div, act5, probs5.detach(), torch.zeros((1, 5, 3)))
+    assert float(u_div.mean()) < 0.05 * float(u_hub.mean())
+
+    # CLI flags and TD3 update with upstream_congestion_weight
+    pargs = pair_parser().parse_args([
+        "--baseline", str(tmp_path / "b.pt"), "--output", str(tmp_path / "o"),
+        "--heterogeneous-safety", "--align-safety-horizon", "--emergency-3d-escape",
+    ])
+    assert pargs.heterogeneous_safety and pargs.align_safety_horizon and pargs.emergency_3d_escape
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "v7"),
+        "--upstream-congestion-weight", "0.30", "--upstream-hub-threshold", "2.2",
+        "--heterogeneous-safety", "--align-safety-horizon",
+    ])
+    assert targs.upstream_congestion_weight == 0.30 and targs.heterogeneous_safety and targs.align_safety_horizon
+    learner = TD3("cpu", width=32, equivariant_actor=True, upstream_congestion_weight=0.30, critic_warmup_updates=0)
+    nodes2 = torch.zeros(2, 5, 24); nodes2[..., 6] = 1.0
+    g2 = (nodes2, torch.zeros(2, 5, 5, 18), torch.zeros(2, 5, 5, dtype=torch.bool), torch.ones(2, 5, dtype=torch.bool))
+    p2 = tuple(torch.cat((x, x), dim=0) for x in phys_hub)
+    a2 = torch.zeros(2, 5, 7); a2[..., 0] = 1.0
+    rb = Rollout(g2, a2, torch.zeros(2, 5), g2, torch.zeros(2, 5, dtype=torch.bool),
+                 torch.zeros(2, 5, 3), torch.zeros(2, 5, dtype=torch.bool), p2,
+                 torch.zeros(2, dtype=torch.long), torch.zeros(2, dtype=torch.long), next_physical=p2)
+    c1, _ = learner.update(rb)
+    c2, al2 = learner.update(rb)
+    assert torch.isfinite(c1) and torch.isfinite(c2) and al2 is not None and torch.isfinite(al2)
+
+
+def test_s8_geodesic_4stack_anti_oscillation_and_decoupled_v8(tmp_path):
+    from math import radians
+    from eval.admm_gap_mpc import corridor_recovery_heading, plan_gap_maneuver
+    from eval.bluesky_pair import build_parser as pair_parser
+    from train.bluesky_td3 import build_parser as train_parser
+    from envs.bluesky_safety import emergency_3d_escape, upstream_decongestion_risk
+
+    # 1. S8.1: Geodesic +220m buffer catches a 5,080 m planar grazing pass missed by nominal 5,000 m
+    pos_graze = torch.tensor([[[-6000.0, 0.0, 91.44], [6000.0, 5080.0, 91.44]]])
+    dir_graze = torch.tensor([[[1.0, 0.0], [-1.0, 0.0]]])
+    spd2 = torch.full((1, 2), 185.0)
+    vs2 = torch.zeros((1, 2))
+    phys_graze = (pos_graze, dir_graze, spd2, vs2, spd2, spd2, pos_graze[..., 2].clone())
+    act2 = torch.ones((1, 2), dtype=torch.bool)
+    adj2 = torch.tensor([[[False, True], [True, False]]])
+    act7_2 = torch.zeros((1, 2, 7)); act7_2[..., 0] = 1.0
+    cmd_s7, _ = protected_command(act7_2, phys_graze, adj2, act2, None, 2, 0,
+                                  directional_heading=True, batched_layer_search=True, batched_layer_margin=6.0)
+    cmd_s8, _ = protected_command(act7_2, phys_graze, adj2, act2, None, 2, 0,
+                                  directional_heading=True, batched_layer_search=True, batched_layer_margin=6.0,
+                                  s8_shield=True)
+    assert float(cmd_s7.abs().sum()) < 1e-4  # S7 misses 5,080 m planar grazing
+    assert float(cmd_s8.abs().sum()) > 0.1   # S8 catches and resolves it!
+    g_s7, _, _ = plan_gap_maneuver(phys_graze, act2, torch.zeros((1, 2, 3)), margin=6.0, horizontal_progress=True)
+    g_s8, _, _ = plan_gap_maneuver(phys_graze, act2, torch.zeros((1, 2, 3)), margin=6.0, s8_shield=True)
+    assert float(g_s7.abs().sum()) < 1e-4
+    assert float(g_s8.abs().sum()) > 0.1
+
+    # 2. S8.2: Exact forensic reproduction of crossing8 88203 (z=227.7 vs 304.8 with blockers at 101.6 and 0.0)
+    # Full +/-91.44 m hits 101.6 m blocker; +/-12 m only reaches 215.7 m (< 91.44 m from 304.8 m).
+    # S8 4-stack lattice snaps 227.7 -> 203.2 m (101.6 m from BOTH 304.8 m and 101.6 m)!
+    pos_stack = torch.tensor([[
+        [-10_000.0, 0.0, 227.7],
+        [10_000.0, 0.0, 304.8],
+        [0.0, -10_000.0, 101.6],
+        [0.0, 10_000.0, 0.0],
+    ]])
+    dir_stack = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]])
+    spd4 = torch.full((1, 4), 185.0)
+    vs4 = torch.zeros((1, 4))
+    phys_stack = (pos_stack, dir_stack, spd4, vs4, spd4, spd4, pos_stack[..., 2].clone())
+    act4 = torch.ones((1, 4), dtype=torch.bool)
+    adj4 = ~torch.eye(4, dtype=torch.bool).unsqueeze(0)
+    act7_4 = torch.zeros((1, 4, 7)); act7_4[..., 0] = 1.0
+    p_stack_s8, feas_s8, ac_feas_s8 = protected_command(
+        act7_4, phys_stack, adj4, act4, None, 2, 0, by_component=True, directional_heading=True,
+        batched_layer_search=True, batched_layer_margin=6.0, accelerated_layer_forecast=True,
+        exact_layer_forecast=True, joint_layer_search=True, infeasible_heading_escape=True,
+        return_aircraft_feasible=True, s8_shield=True,
+    )
+    assert bool(ac_feas_s8.all())  # all 4 aircraft resolved cleanly onto the 4-stack lattice!
+    target_z0 = 227.7 + float(p_stack_s8[0, 0, 1]) * 91.44
+    assert 195.0 <= target_z0 <= 212.0  # snapped right onto 203.2 m slot!
+
+    # 3. Exact 0.0 mirror equivariance for full S8 protected_command, plan_gap_maneuver, and emergency_3d_escape
+    pos_em = torch.tensor([[
+        [0.0, 0.0, 152.4],
+        [6660.0, 1200.0, 152.4],
+        [6660.0, 1200.0, 304.8],
+        [6660.0, 1200.0, 0.0],
+    ]])
+    dir_em = torch.tensor([[[1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0]]])
+    phys_em = (pos_em, dir_em, spd4, vs4, spd4, spd4, pos_em[..., 2].clone())
+    pos_em_m = pos_em.clone(); pos_em_m[..., 0] *= -1
+    dir_em_m = dir_em.clone(); dir_em_m[..., 0] *= -1
+    phys_em_m = (pos_em_m, dir_em_m, spd4, vs4, spd4, spd4, pos_em_m[..., 2].clone())
+    kin4 = torch.tensor([[[5.85, 102.9, 154.3, radians(20.0)]] * 4])
+    ps8_o, _ = protected_command(
+        act7_4, phys_em, adj4, act4, None, 2, 0, directional_heading=True, batched_layer_search=True,
+        batched_layer_margin=6.0, infeasible_heading_escape=True, horizon=180.0, kinematics=kin4, s8_shield=True,
+    )
+    ps8_m, _ = protected_command(
+        act7_4, phys_em_m, adj4, act4, None, 2, 0, directional_heading=True, batched_layer_search=True,
+        batched_layer_margin=6.0, infeasible_heading_escape=True, horizon=180.0, kinematics=kin4, s8_shield=True,
+    )
+    torch.testing.assert_close(ps8_o[..., :2], ps8_m[..., :2], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(ps8_o[..., 2], -ps8_m[..., 2], atol=1e-5, rtol=1e-5)
+    gs8_o, _, _ = plan_gap_maneuver(phys_em, act4, torch.zeros((1, 4, 3)), horizon=180.0, align_horizon=True,
+                                    kinematics=kin4, s8_shield=True)
+    gs8_m, _, _ = plan_gap_maneuver(phys_em_m, act4, torch.zeros((1, 4, 3)), horizon=180.0, align_horizon=True,
+                                    kinematics=kin4, s8_shield=True)
+    torch.testing.assert_close(gs8_o[..., :2], gs8_m[..., :2], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(gs8_o[..., 2], -gs8_m[..., 2], atol=1e-5, rtol=1e-5)
+
+    # S8.4 corridor recovery kicks in at |ct|=0.75 even when non-isolated (nodes[..., 21] > 0)
+    nodes_w = torch.zeros((1, 2, 24))
+    nodes_w[..., 5] = torch.tensor([[-0.25, 0.25]])  # sin(hdg_err)
+    nodes_w[..., 6] = 0.968
+    nodes_w[..., 8] = 0.0  # off-route
+    nodes_w[..., 9] = torch.tensor([[0.75, -0.75]])  # cross-track
+    nodes_w[..., 21] = 2.0  # non-isolated
+    prev_ct = torch.tensor([[0.74, -0.74]])
+    rh_s8 = corridor_recovery_heading(nodes_w, prev_ct, 6.0, recover_off_course=True, s8_shield=True)
+    assert float(rh_s8[0, 0]) < -0.5 and float(rh_s8[0, 1]) > 0.5
+    torch.testing.assert_close(rh_s8[0, 0], -rh_s8[0, 1], atol=1e-6, rtol=1e-6)
+
+    # 4. v8.0 axis-decoupled upstream_decongestion_risk(speed_alt_only=True):
+    # Exact ZERO gradient on heading magnitude AND heading mode logit, nonzero gradients on speed & altitude!
+    angles = torch.linspace(0.0, 2.0 * torch.pi * 4 / 5, 5)
+    dist0 = 185.0 * 150.0
+    pos_hub = torch.stack((dist0 * angles.cos(), dist0 * angles.sin(), torch.full_like(angles, 152.4)), dim=-1).unsqueeze(0)
+    dir_hub = torch.stack((-angles.cos(), -angles.sin()), dim=-1).unsqueeze(0)
+    spd5 = torch.full((1, 5), 185.0)
+    vs5 = torch.zeros((1, 5))
+    phys_hub = (pos_hub, dir_hub, spd5, vs5, spd5, spd5, pos_hub[..., 2].clone())
+    act5 = torch.ones((1, 5), dtype=torch.bool)
+    logits5 = torch.zeros((1, 5, 4), requires_grad=True)
+    ctrls5 = torch.tensor([[[0.1, 0.1, 0.2], [-0.1, -0.1, -0.2], [0.05, 0.0, 0.1], [0.0, 0.05, -0.1], [-0.05, 0.0, 0.15]]],
+                          requires_grad=True)
+    u_sa = upstream_decongestion_risk(phys_hub, act5, logits5.softmax(dim=-1), ctrls5, speed_alt_only=True)
+    u_sa.mean().backward()
+    assert float(ctrls5.grad[..., 2].abs().max()) == 0.0
+    assert float(logits5.grad[..., 3].abs().max()) < 1e-7
+    assert float(ctrls5.grad[..., :2].abs().sum()) > 1e-4
+    assert float(logits5.grad[..., :3].abs().sum()) > 1e-4
+
+    # CLI flags
+    pargs = pair_parser().parse_args(["--baseline", str(tmp_path / "b.pt"), "--output", str(tmp_path / "o"), "--s8-shield"])
+    assert pargs.s8_shield
+    targs = train_parser().parse_args([
+        "--plan", "b", "--output", str(tmp_path / "v8"),
+        "--upstream-congestion-weight", "0.12", "--upstream-speed-alt-only", "--s8-shield",
+    ])
+    assert targs.upstream_speed_alt_only and targs.s8_shield
+
+
+def test_entry_gate_metering_prevents_spawn_overlap():
+    rl_gpu = pytest.importorskip("bluesky.rl_gpu")
+    from envs.bluesky_plan_b import GeoTorchBlueSky
+
+    cfg = rl_gpu.TorchVecEnvConfig(num_envs=1, max_aircraft=4, sim_dt=0.5, control_dt=6.0,
+                                   device="cpu", dtype=torch.float64, seed=42)
+    env = GeoTorchBlueSky(cfg, family="full_mixture", timed_departures=True)
+    env.reset()
+    # Place slot 1 queued at t=0.5s directly on top of live slot 0 (4.5 km away, same altitude)
+    env.state.active[0] = torch.tensor([True, False, False, False])
+    env.pending[0] = torch.tensor([False, True, False, False])
+    env.departures[0] = torch.tensor([0.0, 0.5, 0.0, 0.0])
+    env.state.lat[0, 1] = env.state.lat[0, 0] + (4500.0 / 111_194.9)
+    env.state.lon[0, 1] = env.state.lon[0, 0]
+    env.state.alt[0, 1] = env.state.alt[0, 0]
+    env.state.sel_alt[0, 1] = env.state.alt[0, 0]
+    env.state.hdg[0, 0] = 0.0; env.state.hdg[0, 1] = 180.0
+    env.state.gseast[0, 0] = 0.0; env.state.gsnorth[0, 0] = 0.0
+    env.distinct = ~torch.eye(4, dtype=torch.bool)
+    due = torch.tensor([[False, True, False, False]])
+    # Must HOLD slot 1 (not release on top of slot 0!)
+    assert not bool(env._filter_entry_gate(env.state, due)[0, 1])
+    # Once vertically separated by >= 300 ft (91.44 m), release is cleared immediately!
+    env.state.alt[0, 1] = env.state.alt[0, 0] + 91.5
+    assert bool(env._filter_entry_gate(env.state, due)[0, 1])
+    # Same altitude but >= 10 km away and diverging -> release is cleared immediately!
+    env.state.alt[0, 1] = env.state.alt[0, 0]
+    env.state.lat[0, 1] = env.state.lat[0, 0] + (10_000.0 / 111_194.9)
+    env.state.hdg[0, 1] = 0.0
+    assert bool(env._filter_entry_gate(env.state, due)[0, 1])
+
+
+def test_corridor_boundary_shield_stops_wall_exit_and_preserves_mirror_symmetry():
+    from envs.bluesky_safety import corridor_boundary_shield
+    from models.graphformer import mirror_observations
+
+    pos = torch.tensor([[[-50_000.0, 0.0, 152.4], [50_000.0, 0.0, 152.4]]])
+    dir_ = torch.tensor([[[0.34, 0.94], [-0.34, 0.94]]])
+    spd = torch.full((1, 2), 200.0)
+    vs = torch.zeros((1, 2))
+    state = PhysicalState(pos, dir_, spd, vs, spd, spd, pos[..., 2].clone())
+    active = torch.ones((1, 2), dtype=torch.bool)
+    # Aircraft 0 at +0.86 cross-track drifting outward (+15 deg); aircraft 1 mirror image at -0.86 drifting -15 deg
+    nodes = torch.zeros((1, 2, 24))
+    nodes[..., 0] = 200.0 / 220.0
+    nodes[..., 5] = torch.tensor([[-0.26, 0.26]])  # sin(hdg_err)
+    nodes[..., 6] = 0.966
+    nodes[..., 8] = 0.0  # off-route
+    nodes[..., 9] = torch.tensor([[0.86, -0.86]])  # near corridor wall
+    ctrl0 = torch.zeros((1, 2, 3))
+    out = corridor_boundary_shield(state, ctrl0, active, nodes)
+    # Aircraft 0 must turn sharply left (negative hdg) and aircraft 1 symmetrically right (positive hdg)!
+    assert float(out[0, 0, 2]) <= -1.0 and float(out[0, 1, 2]) >= 1.0
+    torch.testing.assert_close(out[0, 0, :2], out[0, 1, :2], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(out[0, 0, 2], -out[0, 1, 2], atol=1e-6, rtol=1e-6)
+    # Full east-west mirror check
+    mn, _ = mirror_observations(nodes, torch.zeros((1, 2, 2, 18)))
+    pos_m = pos.clone(); pos_m[..., 0] *= -1
+    dir_m = dir_.clone(); dir_m[..., 0] *= -1
+    state_m = PhysicalState(pos_m, dir_m, spd, vs, spd, spd, pos_m[..., 2].clone())
+    out_m = corridor_boundary_shield(state_m, ctrl0, active, mn)
+    torch.testing.assert_close(out[..., :2], out_m[..., :2], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(out[..., 2], -out_m[..., 2], atol=1e-6, rtol=1e-6)
+
+
+def test_non_symmetric_random_airspace_scenarios_and_real_mixture():
+    from math import cos, radians
+    from envs.bluesky_graph import METRES_PER_DEGREE
+
+    lat0, lon0 = 41.0, -92.5
+    mlon = METRES_PER_DEGREE * cos(radians(lat0))
+    for fam in ("random_free_flight", "asymmetric_multi_hub", "terminal_mixed_flow"):
+        for ac, half_km, timed in ((24, 150.0, False), (50, 200.0, True), (80, 200.0, True)):
+            rng = torch.Generator().manual_seed(95001)
+            r = sample_routes(fam, 4, ac, lat0, lon0, half_km, rng, "cpu", timed_departures=timed)
+            assert r.latitude.shape == (4, ac) and torch.isfinite(r.latitude).all()
+            # Zero t=0 spawn overlap (< 8.4 km at same altitude) even at 80 aircraft/scene!
+            spawn_now = r.active & (r.departure_seconds <= 0.0)
+            pos = torch.stack(((r.longitude - lon0) * mlon, (r.latitude - lat0) * METRES_PER_DEGREE), dim=-1)
+            dh = torch.linalg.vector_norm(pos.unsqueeze(-2) - pos.unsqueeze(-3), dim=-1)
+            dv = (r.altitude_ft.unsqueeze(-1) - r.altitude_ft.unsqueeze(-2)).abs()
+            pairs = spawn_now.unsqueeze(-1) & spawn_now.unsqueeze(-2) & ~torch.eye(ac, dtype=torch.bool).unsqueeze(0)
+            assert not (pairs & (dh < 8400.0) & (dv < 299.9)).any(), f"Spawn overlap in {fam} ac={ac}"
+            # Verify true non-symmetry (varied start radii & non-zero altitude diversity)
+            radii = pos.norm(dim=-1)
+            assert float(radii.std()) > 5_000.0
+    # Verify real_airspace_mixture spans variable counts and all 3 categories
+    rm = sample_routes("real_airspace_mixture", 128, 36, lat0, lon0, 150.0, torch.Generator().manual_seed(77), "cpu", timed_departures=True)
+    counts = rm.active.sum(dim=-1)
+    assert int(counts.min()) >= 8 and int(counts.max()) == 36
+    assert set(rm.category.unique().tolist()) == {0, 1, 2}
+
 
 
 

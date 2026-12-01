@@ -6,11 +6,12 @@ from itertools import combinations
 import torch
 
 
-def layer_clearance(height, vertical_speed, target, entry, exit, *, accelerated=False):
+def layer_clearance(height, vertical_speed, target, entry, exit, *, accelerated=False, vertical_rate=None):
     """Minimum vertical clearance over the horizontal overlap."""
     displacement = target - height.unsqueeze(-1)
     sign = displacement.sign()
-    rate, acceleration = 7.62, 1.524
+    acceleration = 1.524
+    rate = 7.62 if vertical_rate is None else vertical_rate.to(device=height.device, dtype=height.dtype).unsqueeze(-1)
     speed = (sign * vertical_speed.unsqueeze(-1)).clamp(-rate, rate)
     reversal = (-speed / acceleration).clamp_min(0.0)
     reversal_height = height.unsqueeze(-1) + sign * speed * reversal * 0.5
@@ -38,7 +39,8 @@ def layer_clearance(height, vertical_speed, target, entry, exit, *, accelerated=
             stop = place(capture)
             capped = torch.minimum(time, stop)
             ramp = torch.minimum(capped, place(accelerate_until))
-            distance = place(speed) * ramp + 0.5 * acceleration * ramp.square() + rate * (capped - ramp)
+            cruise_rate = place(rate) if torch.is_tensor(rate) else rate
+            distance = place(speed) * ramp + 0.5 * acceleration * ramp.square() + cruise_rate * (capped - ramp)
             return torch.where(time >= stop, place(target), place(height.unsqueeze(-1)) + place(sign) * distance)
 
         # Relative altitude is quadratic while either aircraft accelerates.

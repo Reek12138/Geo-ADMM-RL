@@ -16,6 +16,13 @@ from envs.bluesky_graph import SCALE, traffic_graph
 from envs.bluesky_traffic import sample_routes
 
 
+_MIN_ENTRY_SEP_KM = 8.0
+_MIN_ENTRY_CPA_KM = 6.5
+_ENTRY_CPA_HORIZON_S = 18.0
+_ENTRY_HOLD_STEP_S = 6.0
+_ISA_TAS_PER_CAS_FL200 = 1.375
+
+
 class GeoNativeBlueSky(BatchedBlueSkyEnv):
     def __init__(self, config, *, workdir, family="upstream", timed_departures=False, correlated_yaw=False,
                  training_yaw_degrees=None,
@@ -48,6 +55,53 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
                              self.layout_generator, "cpu", timed_departures=self.timed_departures,
                              correlated_yaw=self.correlated_yaw, training_yaw_degrees=self.training_yaw_degrees)
 
+    def _entry_gate_clear(self, env_id, lat, lon, alt_ft, hdg_deg, cas_kts, accepted):
+        """Ensure every newly spawned aircraft enters with >= 8 km separation and >= 6.5 km 18 s CPA."""
+        alt_m = float(alt_ft) * ft
+        v_sep = float(self.cfg.collision_v_ft) * ft - 1e-3
+        tas_mps = float(cas_kts) * kts * _ISA_TAS_PER_CAS_FL200
+        rad = np.deg2rad(float(hdg_deg))
+        own_e = tas_mps * np.sin(rad)
+        own_n = tas_mps * np.cos(rad)
+        cos_lat = max(float(np.cos(np.deg2rad(float(lat)))), 1e-4)
+        m_per_deg_lat = 111_194.92664455873
+        m_per_deg_lon = m_per_deg_lat * cos_lat
+
+        def _conflicts(o_lat, o_lon, o_alt, o_sel, o_e, o_n):
+            if len(o_lat) == 0:
+                return False
+            in_vert = (np.abs(alt_m - o_alt) < v_sep) | (np.abs(alt_m - o_sel) < v_sep)
+            if not np.any(in_vert):
+                return False
+            o_lat = o_lat[in_vert]
+            o_lon = o_lon[in_vert]
+            o_e = o_e[in_vert]
+            o_n = o_n[in_vert]
+            dist_km = _haversine_km(lat, lon, o_lat, o_lon)
+            if np.any(dist_km < _MIN_ENTRY_SEP_KM):
+                return True
+            dx = (lon - o_lon) * m_per_deg_lon
+            dy = (lat - o_lat) * m_per_deg_lat
+            dvx = own_e - o_e
+            dvy = own_n - o_n
+            vv = dvx * dvx + dvy * dvy
+            t_cpa = np.clip(-(dx * dvx + dy * dvy) / np.maximum(vv, 1e-9), 0.0, _ENTRY_CPA_HORIZON_S)
+            cpa_km = np.hypot(dx + dvx * t_cpa, dy + dvy * t_cpa) / 1000.0
+            return bool(np.any(cpa_km < _MIN_ENTRY_CPA_KM))
+
+        traf = bs.traf
+        if traf.ntraf:
+            mask = self.ac_env_id == env_id
+            if np.any(mask):
+                if _conflicts(traf.lat[mask], traf.lon[mask], traf.alt[mask], traf.selalt[mask],
+                              traf.gseast[mask], traf.gsnorth[mask]):
+                    return False
+        if accepted:
+            a_lat, a_lon, a_alt, a_e, a_n = (np.asarray([row[k] for row in accepted], dtype=np.float64) for k in range(5))
+            if _conflicts(a_lat, a_lon, a_alt, a_alt, a_e, a_n):
+                return False
+        return True
+
     def _spawn_env_aircraft(self, env_id):
         if self.family == "upstream":
             return super()._spawn_env_aircraft(env_id)
@@ -71,8 +125,21 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
             speed = fleet_cas[0].numpy()[active].astype(np.float64)
             actypes = np.array(fleet_icaos(self.fleet_profile, fleet_idx[0].numpy()[active]), dtype=object)
         data = (slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, actypes)
-        release = routes.departure_seconds[0].numpy()[active]
+        release = routes.departure_seconds[0].numpy()[active].astype(np.float64)
         waiting = release > 0.0
+        # Guard t=0 initial batch so no two simultaneous spawns start closer than _MIN_ENTRY_SEP_KM at same altitude.
+        now_idx = np.flatnonzero(~waiting)
+        accepted = []
+        for idx in now_idx:
+            hdg = float((_bearing_deg(lat[idx], lon[idx], goal_lat[idx], goal_lon[idx]) + yaw[idx]) % 360.0)
+            if self._entry_gate_clear(env_id, lat[idx], lon[idx], altitude[idx], hdg, speed[idx], accepted):
+                tas_mps = float(speed[idx]) * kts * _ISA_TAS_PER_CAS_FL200
+                rad = np.deg2rad(hdg)
+                accepted.append((lat[idx], lon[idx], float(altitude[idx]) * ft,
+                                 tas_mps * np.sin(rad), tas_mps * np.cos(rad)))
+            else:
+                waiting[idx] = True
+                release[idx] = 2.0 * _ENTRY_HOLD_STEP_S
         if waiting.any():
             self.pending_departures[env_id] = (bs.sim.simt + release[waiting],
                                                tuple(values[waiting] for values in data))
@@ -83,14 +150,30 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
 
     def _release_due(self):
         for env_id, (schedule, data) in tuple(self.pending_departures.items()):
-            due = schedule <= bs.sim.simt + 1e-9
-            if not due.any():
+            due_idx = np.flatnonzero(schedule <= bs.sim.simt + 1e-9)
+            if not len(due_idx):
                 continue
-            self._create_aircraft(env_id, *(values[due] for values in data))
-            if due.all():
+            slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, actypes = data
+            release_mask = np.zeros(len(schedule), dtype=np.bool_)
+            new_schedule = schedule.copy()
+            accepted = []
+            for idx in due_idx:
+                hdg = float((_bearing_deg(lat[idx], lon[idx], goal_lat[idx], goal_lon[idx]) + yaw[idx]) % 360.0)
+                if self._entry_gate_clear(env_id, lat[idx], lon[idx], altitude[idx], hdg, speed[idx], accepted):
+                    release_mask[idx] = True
+                    tas_mps = float(speed[idx]) * kts * _ISA_TAS_PER_CAS_FL200
+                    rad = np.deg2rad(hdg)
+                    accepted.append((lat[idx], lon[idx], float(altitude[idx]) * ft,
+                                     tas_mps * np.sin(rad), tas_mps * np.cos(rad)))
+                else:
+                    new_schedule[idx] = bs.sim.simt + _ENTRY_HOLD_STEP_S
+            if release_mask.any():
+                self._create_aircraft(env_id, *(values[release_mask] for values in data))
+            keep = ~release_mask
+            if not keep.any():
                 del self.pending_departures[env_id]
             else:
-                self.pending_departures[env_id] = schedule[~due], tuple(values[~due] for values in data)
+                self.pending_departures[env_id] = (new_schedule[keep], tuple(values[keep] for values in data))
 
     def _create_aircraft(self, env_id, slots, lat, lon, goal_lat, goal_lon, altitude, speed, yaw, actypes=None, *,
                          initial_heading=None, callsigns=None):
@@ -151,6 +234,20 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
             selected_altitude_observation=self.selected_altitude_observation,
             include_potential=self.include_potential,
         )
+        # Per-aircraft live kinematics limits: [vs_def_mps, cas_min_mps, cas_max_mps, bank_rad]
+        kin = np.zeros((*shape, 4), dtype=np.float32)
+        kin[..., 0] = 7.62
+        kin[..., 1] = 200.0 * kts
+        kin[..., 2] = 300.0 * kts
+        kin[..., 3] = np.deg2rad(25.0)
+        if traf.ntraf:
+            vsmax = getattr(traf.perf, "vsmax", None)
+            vs_cap = np.minimum(7.62, np.asarray(vsmax, dtype=np.float64)) if vsmax is not None else np.full(traf.ntraf, 7.62)
+            kin[coords[0], coords[1], 0] = np.clip(vs_cap, 1.0, 15.0).astype(np.float32)
+            bank = getattr(traf.ap, "bankdef", None)
+            if bank is not None:
+                kin[coords[0], coords[1], 3] = np.clip(np.asarray(bank, dtype=np.float64), np.deg2rad(10.0), np.deg2rad(35.0)).astype(np.float32)
+        self.aircraft_kinematics = torch.from_numpy(kin)
         return graph
 
     def step_native_audited(self, actions, *, fast=False, track_separation=True, track_contacts=False):

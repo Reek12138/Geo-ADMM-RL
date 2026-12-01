@@ -38,6 +38,7 @@ class WorkerConfig:
     airspace_half_km: float = 150.0
     horizon_seconds: float = SCALE.horizon
     fleet_profile: str = "b737"
+    include_kinematics: bool = False
 
 
 def _worker(connection, cfg, workdir):
@@ -75,8 +76,9 @@ def _worker(connection, cfg, workdir):
 
             bs.sim.step_fast = native_step
         graph = env.reset()
+        reset_kin = (env.aircraft_kinematics.numpy(),) if cfg.include_kinematics else ()
         connection.send(("ok", (tuple(value.numpy() for value in graph), tuple(v.numpy() for v in env.physical),
-                                (env.traffic_draws, np.array([env.launched_aircraft])))))
+                                (env.traffic_draws, np.array([env.launched_aircraft]), *reset_kin))))
         step = partial(env.step_native_audited, fast=not cfg.native, track_separation=cfg.native) if cfg.audit_frames else env.step
         while (action := connection.recv()) is not None:
             category = env.scene_category.copy()
@@ -88,9 +90,10 @@ def _worker(connection, cfg, workdir):
             timeouts = extras.get("timeouts", np.zeros_like(extras["arrivals"]))
             separation = tuple(extras[name] for name in SEPARATION_FIELDS if name in extras)
             collision_labels = (extras["collision_aircraft"],) if cfg.audit_frames else ()
+            step_kin = (env.aircraft_kinematics.numpy(),) if cfg.include_kinematics else ()
             connection.send(("ok", (basic, physical, reward, done, extras["arrivals"], extras["collisions"], exits,
                                     timeouts, env.traffic_draws, np.array([env.launched_aircraft]), category, route_count,
-                                    *collision_labels, *separation)))
+                                    *step_kin, *collision_labels, *separation)))
     except (EOFError, KeyboardInterrupt):
         return
     except BaseException:
@@ -103,6 +106,8 @@ class NativeWorkers:
     def __init__(self, workers, config, workdir, device, *, seed_stride=10_007):
         self.device = device
         self.audit_frames = config.audit_frames
+        self.include_kinematics = config.include_kinematics
+        self.aircraft_kinematics = None
         self.paths = []
         ctx = get_context("spawn")
         for index in range(workers):
@@ -130,7 +135,9 @@ class NativeWorkers:
     def reset(self):
         observations, states, draws = zip(*self._receive(), strict=True)
         self.physical = self._join(states)
-        categories, launched = self._join(draws)
+        joined_draws = self._join(draws)
+        categories, launched = joined_draws[:2]
+        self.aircraft_kinematics = joined_draws[2] if self.include_kinematics else None
         self.traffic_draws = categories.sum(dim=0)
         self.launched_aircraft = launched.sum()
         return self._join(observations)
@@ -144,8 +151,12 @@ class NativeWorkers:
         messages = self._receive()
         graphs = tuple(message[0] for message in messages)
         self.physical = self._join(tuple(message[1] for message in messages))
-        rewards, terminated, arrived, collided, exits, timeouts, draws, launched, category, route_count, *audit = self._join(
+        rewards, terminated, arrived, collided, exits, timeouts, draws, launched, category, route_count, *rest = self._join(
             tuple(m[2:] for m in messages))
+        if self.include_kinematics:
+            self.aircraft_kinematics, *audit = rest
+        else:
+            audit = rest
         self.traffic_draws = draws.sum(dim=0)
         self.launched_aircraft = launched.sum()
         events = {"arrivals": arrived, "collisions": collided, "exits": exits, "timeouts": timeouts,
