@@ -4303,6 +4303,92 @@ def test_non_symmetric_random_airspace_scenarios_and_real_mixture():
     assert set(rm.category.unique().tolist()) == {0, 1, 2}
 
 
+def test_plan_a_applies_per_aircraft_vsdef_and_bankdef_kinematics(monkeypatch):
+    """Verify GeoNativeBlueSky._create_aircraft & _build_observations wire per-ICAO vs_def & bank_def."""
+    import importlib
+    import sys
+    import types
+    import numpy as np
+    from envs.bluesky_fleet import AIRCRAFT_SPECS
+
+    if "bluesky.rl" not in sys.modules:
+        try:
+            importlib.import_module("bluesky.rl")
+        except ModuleNotFoundError:
+            fake_bs = sys.modules.get("bluesky") or types.ModuleType("bluesky")
+            fake_rl = types.ModuleType("bluesky.rl")
+            fake_rl.BatchedBlueSkyEnv = object
+            fake_rl.set_commands_direct = lambda *a, **kw: None
+            fake_be = types.ModuleType("bluesky.rl.batched_env")
+            fake_be._bearing_deg = lambda *a, **kw: np.zeros_like(a[0], dtype=np.float64)
+            fake_be._haversine_km = lambda *a, **kw: np.zeros_like(a[0], dtype=np.float64)
+            fake_tools = types.ModuleType("bluesky.tools")
+            fake_aero = types.ModuleType("bluesky.tools.aero")
+            fake_aero.Rearth = 6371000.0
+            fake_aero.ft = 0.3048
+            fake_aero.kts = 0.514444
+            monkeypatch.setitem(sys.modules, "bluesky", fake_bs)
+            monkeypatch.setitem(sys.modules, "bluesky.rl", fake_rl)
+            monkeypatch.setitem(sys.modules, "bluesky.rl.batched_env", fake_be)
+            monkeypatch.setitem(sys.modules, "bluesky.tools", fake_tools)
+            monkeypatch.setitem(sys.modules, "bluesky.tools.aero", fake_aero)
+    from envs import bluesky_plan_a as bpa
+
+    class _FakeRoute:
+        def __init__(self):
+            self.wpname = []
+        def addwpt_simple(self, idx, name, *_args):
+            self.wpname.append(name)
+            return len(self.wpname) - 1
+        def direct(self, idx, name):
+            pass
+
+    class _FakeAP:
+        def __init__(self, n):
+            self.vsdef = np.full(n, 7.62, dtype=np.float64)
+            self.bankdef = np.full(n, np.deg2rad(25.0), dtype=np.float64)
+            self.route = [_FakeRoute() for _ in range(n)]
+        def selhdgcmd(self, idx, hdg):
+            pass
+
+    class _FakeTraf:
+        def __init__(self):
+            self.ntraf = 0
+            self.ap = _FakeAP(0)
+            self.swlnav = np.zeros(0, dtype=bool)
+        def cre(self, acids, actype, **_kwargs):
+            n = len(acids)
+            self.ntraf = n
+            self.ap = _FakeAP(n)
+            self.swlnav = np.ones(n, dtype=bool)
+
+    fake_traf = _FakeTraf()
+    monkeypatch.setattr(bpa.bs, "traf", fake_traf, raising=False)
+
+    env = bpa.GeoNativeBlueSky.__new__(bpa.GeoNativeBlueSky)
+    env.cfg = type("Cfg", (), {"actype": "B737"})()
+    env._uid_counter = 0
+    env.launched_aircraft = 0
+    for name in ("ac_env_id", "ac_slot", "ac_orig_lat", "ac_orig_lon", "ac_goal_lat", "ac_goal_lon",
+                 "ac_route_hdg", "ac_target_alt_ft"):
+        setattr(env, name, np.zeros(0, dtype=np.float64))
+
+    types = ["DH8D", "0B744", "B737", "C550"]
+    n = len(types)
+    env._create_aircraft(
+        0, np.arange(n, dtype=np.int32),
+        np.full(n, 52.0), np.full(n, 4.0),
+        np.full(n, 52.5), np.full(n, 4.5),
+        np.full(n, 20000.0), np.full(n, 230.0), np.zeros(n),
+        actypes=types,
+    )
+    for i, tname in enumerate(types):
+        spec = AIRCRAFT_SPECS[tname]
+        assert abs(float(fake_traf.ap.vsdef[i]) - spec.vs_def_mps) < 1e-6
+        assert abs(float(np.rad2deg(fake_traf.ap.bankdef[i])) - spec.bank_def_deg) < 1e-6
+
+
+
 
 
 

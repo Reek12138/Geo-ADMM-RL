@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from envs.bluesky_fleet import (
-    fleet_icaos, is_legacy_fleet, sample_fleet_cas_kts, sample_fleet_indices, validate_fleet_profile,
+    AIRCRAFT_SPECS, fleet_icaos, is_legacy_fleet, sample_fleet_cas_kts, sample_fleet_indices, validate_fleet_profile,
 )
 from envs.bluesky_graph import SCALE, traffic_graph
 from envs.bluesky_traffic import sample_routes
@@ -192,6 +192,11 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
         traf.cre(acids, actype=ac_type_arg, aclat=lat, aclon=lon, achdg=heading, acalt=altitude * ft, acspd=speed * kts)
         for slot in range(n):
             idx = start_idx + slot
+            tname = str(ac_type_arg[slot]) if isinstance(ac_type_arg, list) else str(ac_type_arg)
+            spec = AIRCRAFT_SPECS.get(tname)
+            if spec is not None:
+                traf.ap.vsdef[idx] = float(spec.vs_def_mps)
+                traf.ap.bankdef[idx] = float(np.deg2rad(spec.bank_def_deg))
             route = traf.ap.route[idx]
             waypoint = route.addwpt_simple(idx, f"G{env_id}_{slots[slot]}", 0, goal_lat[slot], goal_lon[slot],
                                            altitude[slot] * ft, speed[slot] * kts)
@@ -241,8 +246,10 @@ class GeoNativeBlueSky(BatchedBlueSkyEnv):
         kin[..., 2] = 300.0 * kts
         kin[..., 3] = np.deg2rad(25.0)
         if traf.ntraf:
+            ap_vsdef = getattr(traf.ap, "vsdef", None)
+            base_vs = np.asarray(ap_vsdef, dtype=np.float64) if ap_vsdef is not None else np.full(traf.ntraf, 7.62)
             vsmax = getattr(traf.perf, "vsmax", None)
-            vs_cap = np.minimum(7.62, np.asarray(vsmax, dtype=np.float64)) if vsmax is not None else np.full(traf.ntraf, 7.62)
+            vs_cap = np.minimum(base_vs, np.asarray(vsmax, dtype=np.float64)) if vsmax is not None else base_vs
             kin[coords[0], coords[1], 0] = np.clip(vs_cap, 1.0, 15.0).astype(np.float32)
             bank = getattr(traf.ap, "bankdef", None)
             if bank is not None:
