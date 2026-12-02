@@ -1,0 +1,56 @@
+--- a/scripts/paper_alignment.py
++++ b/scripts/paper_alignment.py
+@@ -46,12 +46,13 @@
+         self.heading = nn.Linear(width, 1)
+         self.register_buffer("flight_levels", torch.tensor([-1.0, 0.0, 1.0]))
+         self.temperature = 1.0
++        self.sample_eval_modes = False
+ 
+     def route(self, ego, neighbors, mask):
+         context, attention = self.gat(ego, neighbors, mask)
+         shared = self.shared(torch.cat((ego, context), dim=-1))
+         logits = self.router(shared)
+-        if self.training:
++        if self.training or self.sample_eval_modes:
+             gate = F.gumbel_softmax(logits, tau=self.temperature, hard=True, dim=-1)
+         else:
+             gate = F.one_hot(logits.argmax(-1), num_classes=4).to(logits.dtype)
+--- a/scripts/paper_ctde.py
++++ b/scripts/paper_ctde.py
+@@ -113,6 +113,7 @@
+         self.action_dim = action_dim
+         self.actor = SparseActor(ego_dim, neighbor_dim, hidden_dim).to(device)
+         self.target_actor = deepcopy(self.actor).eval()
++        self.target_actor.sample_eval_modes = True
+         self.critic = JointCritic(hidden_dim).to(device)
+         self.target_critic = deepcopy(self.critic).eval()
+         self.actor_optimizer = torch.optim.Adam(self.actor.parameters(), lr=1e-4)
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -324,6 +324,7 @@
+         "reward_params": controller.cfg.reward_params,
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
++        "target_router": "gumbel",
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "upstream_commit")
++            "critic_action_fusion", "target_router", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -63,6 +63,7 @@
+     state["identity"].setdefault("policy_route_recovery", False)
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
++    state["identity"].setdefault("target_router", "deterministic")
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

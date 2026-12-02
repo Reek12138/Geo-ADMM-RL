@@ -1,0 +1,65 @@
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -144,6 +144,8 @@
+     from paper_alignment import AlignedLocalAgent, apply_sparse_commands
+ 
+     controller_base = source.ACREnvironmentController
++    source_shield = controller_base._apply_phase2_shield
++    zero_action = np.zeros(3, dtype=np.float32)
+     if central:
+         from paper_ctde import CentralAgent, JointControl, JointReplay
+ 
+@@ -179,6 +181,26 @@
+                 self.recover_kss_route = args.recover_kss_route
+ 
+     class Controller(controller_base):
++        def _collect_gat_states(self, neighbor_map):
++            states = super()._collect_gat_states(neighbor_map)
++            if not central:
++                return states
++
++            for acid, state in states.items():
++                neighbors = neighbor_map[acid]
++                own = bs.traf.id2idx(acid)
++                for row, neighbor in zip(state["neigh"], neighbors):
++                    # The source fills this flag using its 300 ft vertical band.
++                    if not neighbor[6]:
++                        continue
++                    distance_km = source.MathUtils.calculate_haversine_distance(
++                        bs.traf.lat[own], bs.traf.lon[own], neighbor[0], neighbor[1]
++                    )
++                    _, level = source_shield(self, acid, zero_action, [neighbor])
++                    row[12] = distance_km < 5.0
++                    row[13] = level > 0
++            return states
++
+         def step(self):
+             if aligned and not evaluation:
+                 # Use a linear anneal across the declared 50k paper episodes.
+@@ -325,6 +347,7 @@
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
+         "target_router": "gumbel",
++        "perg_neighbor_flags": "vertical_cylinder_cpa" if central else "vertical",
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "target_router", "upstream_commit")
++            "critic_action_fusion", "target_router", "perg_neighbor_flags", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -64,6 +64,7 @@
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
+     state["identity"].setdefault("target_router", "deterministic")
++    state["identity"].setdefault("perg_neighbor_flags", "vertical")
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

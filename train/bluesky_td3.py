@@ -76,12 +76,19 @@ def _environment(args, device):
                           multi_scale_sensing_fraction=float(getattr(args, "multi_scale_sensing_fraction", 0.0)))
 
 
-def _shaping(graph, future, action, terminal):
+def _shaping(graph, future, action, terminal, *, efficiency_weight=0.0, cruise_target_speed=0.925):
     active = graph[-1]
     progress = (graph[0][..., 7] - future[0][..., 7]).clamp(-0.02, 0.02) * 25
     turn_improvement = (future[0][..., 6] - graph[0][..., 6]).clamp(-0.2, 0.2)
-    hold = action[..., 0] * (~graph[2].any(dim=-1))
-    shaped = (progress + 0.1 * turn_improvement).masked_fill(terminal, 0.0)
+    if efficiency_weight > 0.0:
+        speed_prog = ((future[0][..., 0] - 0.80) / 0.15).clamp(-1.0, 1.2) * future[0][..., 6].clamp(0.0, 1.0)
+        eff_term = efficiency_weight * (0.25 * speed_prog - 0.06)
+        at_cruise = graph[0][..., 0] >= (cruise_target_speed - 0.02)
+        hold = action[..., 0] * (~graph[2].any(dim=-1) & at_cruise)
+        shaped = (progress + 0.1 * turn_improvement + eff_term).masked_fill(terminal, 0.0)
+    else:
+        hold = action[..., 0] * (~graph[2].any(dim=-1))
+        shaped = (progress + 0.1 * turn_improvement).masked_fill(terminal, 0.0)
     return (shaped + 0.015 * hold).masked_fill(~active, 0.0)
 
 
@@ -543,7 +550,11 @@ def _run(args, device, learner, environment, monitor=None, resume=None):
         if exploration is not None:
             exploration.end(terminal)
         if args.shaped_reward:
-            reward = reward + _shaping(graph, future, action, terminal)
+            reward = reward + _shaping(
+                graph, future, action, terminal,
+                efficiency_weight=float(getattr(args, "efficiency_reward_weight", 0.0)),
+                cruise_target_speed=float(getattr(args, "cruise_target_speed", 0.925)),
+            )
         if args.lookahead_weight:
             risk = lookahead_risk(environment.physical, future[-1],
                                   dense=args.dense_risk, overlap=args.overlap_risk).masked_fill(terminal, 0.0)
@@ -1023,6 +1034,8 @@ def train(args, *, monitor=None):
                   upstream_congestion_weight=getattr(args, "upstream_congestion_weight", 0.0),
                   upstream_hub_threshold=getattr(args, "upstream_hub_threshold", 2.2),
                   upstream_speed_alt_only=getattr(args, "upstream_speed_alt_only", False),
+                  cruise_efficiency_weight=getattr(args, "cruise_efficiency_weight", 0.0),
+                  cruise_target_speed=getattr(args, "cruise_target_speed", 0.925),
                   learning_rate=args.learning_rate, actor_learning_rate=getattr(args, "actor_learning_rate", None),
                   critic_warmup_updates=getattr(args, "critic_warmup_updates", 0),
                   raw_risk_weight=args.raw_risk_weight, raw_q_weight=getattr(args, "raw_q_weight", 0.0),
@@ -1210,6 +1223,12 @@ def build_parser():
                         help="Neighbor count threshold above which multi-aircraft hub crowding is penalized in upstream decongestion loss")
     parser.add_argument("--upstream-speed-alt-only", action="store_true",
                         help="Axis-decoupled v8.0 upstream decongestion: zero heading gradients while retaining full speed & altitude gradients")
+    parser.add_argument("--cruise-efficiency-weight", type=float, default=0.0,
+                        help="Mirror-even free-flow cruise acceleration regularizer (accelerates to --cruise-target-speed when conflict-free, then locks HOLD)")
+    parser.add_argument("--cruise-target-speed", type=float, default=0.925,
+                        help="Target normalized TAS (speed / 220 m/s) for conflict-free cruise efficiency (0.925 ~= 287 kts CAS at FL200)")
+    parser.add_argument("--efficiency-reward-weight", type=float, default=0.0,
+                        help="Throughput-oriented reward shaping bonus for aligned high-speed progress and shorter flight time")
     parser.add_argument("--heterogeneous-safety", action="store_true",
                         help="Thread per-aircraft kinematics into rollout safety projection and gap-MPC")
     parser.add_argument("--align-safety-horizon", action="store_true",

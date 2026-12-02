@@ -1,6 +1,6 @@
 # AGENTS.md — Reproduction & Engineering Guide for AI Agents
 
-This file instructs autonomous coding and research agents on how to set up, verify, evaluate, and reproduce training for **Geo-ADMM-RL** (through **`v6.1 + S6.2`**) faithfully without breaking physical fidelity, safety invariants, or evaluation hygiene.
+This file instructs autonomous coding and research agents on how to set up, verify, evaluate, benchmark baselines, and reproduce training for **Geo-ADMM-RL** (through **`v10.0 + S8.5`**, Eco & Fast dual-regime) without breaking physical fidelity, strict per-ICAO kinematics, mirror equivariance, or anti-hack seed isolation.
 
 ---
 
@@ -12,43 +12,43 @@ This file instructs autonomous coding and research agents on how to set up, veri
 | --- | --- |
 | `core/rstd.py` | Continuous-time analytical CPA distance and forbidden speed intervals (RSTD). |
 | `core/conflict_graph.py` | Multi-scale (35–75 km) conflict graph builder (existing + potential edges), graph coloring, connected components. |
-| `core/native_vertical.py` | Exact `0.05 s` vertical acceleration & altitude-capture trajectory model (`4.1 μm` parity with native BlueSky). |
+| `core/native_vertical.py` | Exact `0.05 s` per-ICAO vertical acceleration & altitude-capture trajectory model (`vs_def` `5.60–9.00 m/s`, `4.1 μm` parity with native BlueSky). |
 | `core/layer_search.py` | Batched paired and joint 3-aircraft discrete altitude layer search (`6 m` margin, `10 m` 3-ac reserve). |
-| `core/admm_layer.py` | Distributed ADMM safety projection (Jacobi / colored schedules, canonical `8/ρ` warm-start, unscaled delayed transport, packet loss & delay). |
-| `models/graphformer.py` | Edge-Biased `GraphFormer` (`v1`: 3.38M → `v5`: 6.04M actor / 6.89M twin critic with `maneuver_clearance`, `global_context`, `vertical_context`, `horizontal_context`, `decoupled_altitude`, `policy_refinement`), sparse 4-mode SC-MoE `Actor` with exact left-right mirror equivariance (`--equivariant-actor`), and `TwinCritic`. |
-| `envs/bluesky_fleet.py` | 9 native BlueSky ICAO aircraft profiles (`B737`, `B738`, `A320`, `B772`, `A333`, `0B744`, `E190`, `C550`, `DH8D`) and named fleet mixtures (`mixed_commercial`, `mixed_full`, `mixed_curriculum`). |
-| `envs/bluesky_traffic.py` | 15 traffic scenarios (6 core + 9 extended complex airspace), 3 held topologies (`crossing13/15/17`), and training mixtures (`full_mixture`, `complex_mixture`, `universal_mixture`). |
-| `envs/bluesky_graph.py` | 24D node + 18D edge observation features, multi-scale sensing normalization, and `reobserve_at_scale`. |
-| `envs/bluesky_plan_a.py` | Native BlueSky CPU batched rollout adapter (`BatchedBlueSkyEnv` from `bluesky-for-rl` `plan-a-batched-cpu`). |
-| `envs/bluesky_plan_b.py` | Accelerator-resident vectorized heterogeneous rollout adapter (`TorchVecAirspaceEnv` from `bluesky-for-rl` `plan-b-pytorch-gpu`). |
-| `envs/bluesky_safety.py` | Runtime safety wrapper combining actor output, ADMM projection, directional heading guard, layer search, symmetric vertically-infeasible horizontal escape (`S5.2–S6.2`), and lexicographic corridor guard. |
-| `eval/admm_gap_mpc.py` | Zero-communication decentralized MPC during ADMM communication gaps (`12 s / 18 s / 24 s / 30 s`), S6.1/S6.2 mirror-equivariant colinear inward tie-break, and isolated zero-pf LNAV corridor recovery. |
-| `eval/bluesky_pair.py` | Official native `0.05 s` frame-by-frame paired evaluator across core, extended, multi-scale, and heterogeneous fleet scenarios. |
-| `eval/multiscale_benchmark.py` | Structured multi-scale (`75/150/250 km`), multi-count (`8–36 ac`), heterogeneous fleet, and communication-loss matrix runner with `--parallel-pairs` and multi-PPU sharding. |
-| `eval/stage_acceptance.py` | Frozen operational acceptance gates (`EXACT_NATIVE_PROTOCOL`, `MPC_COMMUNICATION`). |
-| `eval/bluesky_figure4_matrix.py` | Exp 1 Figure 4 benchmark (`geo` vs `sarl-kss` vs `hold-kss`, 15 manifests). |
-| `eval/bluesky_paper_*.py` | Paper evaluation suite: Exp 2 & 3 (`generalization`), Exp 4 (`exp4`), Exp 5 (`exp5`), Exp 6 (`exp6`), and SHA-256 auditor (`audit`). |
-| `train/td3.py` | Multi-step Twin-Critic TD3 learner, calibrated multi-step raw collision head, 7-term coordinated loss (safe-hold regularizer, corridor wall barrier, S6.1 heading-escape distillation, hold/act thermostat), stratified/terminal/topology replay, mirror replay. |
-| `train/bluesky_td3.py` | Unified RL training CLI (`--plan a|b|native`). |
-| `train/bluesky_stage2.py` | Stage 2 gated admission, dual-panel native dev checkpoint selection, and early stopping. |
-| `configs/b737_legacy_cruise.json` | Measured native BlueSky B737 legacy cruise calibration (`a=2.0 m/s^2`, `bank=25 deg`, `vs=7.62 m/s`). |
-| `reports/v61_s62_benchmark_summary.json` | Canonical machine-readable summary of the `v6.1 + S6.2` 20-cell stress & blind OOD benchmark (`6,768 ac/model × 4`) with checkpoint SHA-256 digests. |
-| `docs/v6-technical-report.html` | Standalone interactive HTML technical report covering `v1 → v6.1 + S6.2`, 15 scenarios, 9 aircraft, training paradigm, and 20-cell dashboard. |
-| `tests/test_geometry.py` | **123** unit, geometry, safety-layer, v5 architecture, S6.2 shield, equivariance, fleet, and protocol regression tests. |
+| `core/admm_layer.py` | Distributed ADMM safety projection (`K=2` + `extra_rounds=4` on dense cliques, canonical `8/ρ` warm-start, packet loss & delay resilience). |
+| `models/graphformer.py` | Edge-Biased `GraphFormer` (`v5`: 6.04M actor / 6.89M twin critic with `maneuver_clearance`, `global_context`, `vertical_context`, `horizontal_context`, `decoupled_altitude`, `policy_refinement`), sparse 4-mode SC-MoE `Actor` with exact Z₂ left-right mirror equivariance (`--equivariant-actor`), and `TwinCritic`. |
+| `envs/bluesky_fleet.py` | 9 native BlueSky ICAO aircraft profiles (`B737`, `B738`, `A320`, `B772`, `A333`, `0B744`, `E190`, `C550`, `DH8D`) with exact per-ICAO `vs_def` (`5.60–9.00 m/s`) and `bank_def` (`20°–28°`), plus `mixed_commercial`, `mixed_full`, `mixed_curriculum`. |
+| `envs/bluesky_traffic.py` | 21 named airspace topologies (6 core + 12 extended including `random_free_flight`, `asymmetric_multi_hub`, `terminal_mixed_flow` + 3 held `crossing13/15/17`) and training mixtures (`universal_mixture`, `real_airspace_mixture`). |
+| `envs/bluesky_graph.py` | 24D node + 18D edge observation features, multi-scale sensing normalization, `CROSS_TRACK_NODE_FEATURE = 9`. |
+| `envs/bluesky_plan_a.py` | Native BlueSky CPU batched rollout adapter (`BatchedBlueSkyEnv`) with ATC entry-gate metering and strict per-ICAO `vs_def`/`bank_def` autopilot wiring. |
+| `envs/bluesky_plan_b.py` | GPU-resident vectorized heterogeneous rollout adapter (`TorchVecAirspaceEnv`, ~2,915× simulation speedup). |
+| `envs/bluesky_safety.py` | **S8.5 5-Tier Decoupled Safety Shield**: T1 component ADMM (`K=2+4`) → T2 batched 4-stack / joint-3 exact vertical layer search → T3 infeasible heading escape → T4 last-28s 3D TCAS-RA emergency escape → T5 Z₂ mirror-equivariant corridor boundary wall shield. |
+| `eval/admm_gap_mpc.py` | Zero-communication odd-step Gap-MPC (Nominal + Sense dual-track pessimistic forecast, 12–24 s comm periods), last-28s 3D escape, and Z₂ corridor recovery. |
+| `baselines/classical_3d.py` | Classical geometric baselines: `uncontrolled_commands`, `mvp_3d_commands` (BlueSky 3D potential field), `vo_3d_commands` (ORCA-3D). |
+| `baselines/sarl_evaluator.py` | ICML 2026 SARL (`Gu et al.`) `SparseActor` (20D ego / 15D neighbor / PERG / SC-MoE), live BlueSky observation extractor, and official KSS + LNAV recovery bridge. |
+| `baselines/sarl/` | Full audited SARL (ICML 2026) reproduction sub-project (`scripts/`, `variants/`, `tests/test_paper_models.py`, `reports/`, `README.md`). |
+| `eval/paper_benchmark.py` | Unified persistent-worker 5-tier 20-cell (`12 → 80 ac`, 60 episodes, 2,106 ac/method) benchmark runner supporting all 9 algorithms, shield ablations, comms loss, and ADS-B observation noise. |
+| `eval/record_demo_trajectories.py` | Records all 20 scenarios × 9 algorithms (180 real `0.05 s` trajectories) for `docs/v10-technical-report.html`. |
+| `eval/bluesky_pair.py` / `eval/multiscale_benchmark.py` | Paired native `0.05 s` evaluator and multi-scale (`75/150/250 km`) matrix runner. |
+| `train/td3.py` / `train/bluesky_td3.py` | Multi-step Twin-Critic TD3 learner with calibrated raw collision critic, axis-decoupled upstream decongestion (`--upstream-speed-alt-only`), and **v10.0 mirror-even free-flow cruise efficiency synergy** (`_cruise_clear_masks`, `--cruise-efficiency-weight`, `--cruise-target-speed`, `--efficiency-reward-weight`, `exclude_hold`/`exclude_mask`). |
+| `scripts/train_v10.sh` | Clean parameterized single-GPU launch script for reproducing `v10.0` (Fast) from `v6.1a@8k` (Eco). |
+| `reports/v10_paper_benchmark_summary.json` | Canonical machine-readable summary of Suites 1–5 + `v10.0` (`Eco` vs `Fast` vs `Pure-S8.5` vs all baselines, ablations, comms/noise/latency). |
+| `docs/v10-technical-report.html` | Self-contained 9-section (`§0–§8`) interactive HTML technical report with 7 inline SVGs, full glossary, and 20-scenario × 9-algorithm 60 FPS animations. |
+| `tests/` | Full regression test suite covering geometry, S8.5 shield, mirror equivariance, `v10.0` efficiency synergy (`test_td3_v10_efficiency.py`), and baselines (`test_baselines.py`). |
 
 ### Physical & Protocol Invariants (DO NOT VIOLATE)
 
 - **Separation thresholds**: Horizontal `< 5.0 km` AND Vertical `< 300 ft (91.44 m)` = collision.
-- **Arrival / Exit thresholds**: `< 5.0 km` to destination = arrival; `> 20.0 km` cross-track deviation = exit.
-- **Official evaluation step size**: Native BlueSky `bs.sim.step()` with `fast=False`, `sim_dt = 0.05 s`, frame-by-frame event check (`0.05 s`), `control_dt = 6.0 s`, `max_steps = 400`.
+- **Arrival / Exit thresholds**: `< 5.0 km` to destination = arrival; `> 20.0 km` cross-track deviation (`xtk`, node index `CROSS_TRACK_NODE_FEATURE = 9`) = exit.
+- **Official evaluation step size**: Native BlueSky `bs.sim.step()` with `fast=False`, `sim_dt = 0.05 s`, frame-by-frame event check (`0.05 s`), `control_dt = 6.0 s`.
+- **Strict per-ICAO kinematics**: Never hardcode homogeneous `7.62 m/s` / `25°` assumptions inside safety forecast or autopilot; always propagate per-aircraft `vs_def` (`5.60–9.00 m/s`) and `bank_def` (`20°–28°`).
 - **Action cost proxy**: Per-aircraft cumulative normalized command magnitudes weighted by `(speed, altitude, heading) = (1, 2, 4)`.
-- **Mirror equivariance**: Under `--equivariant-actor`, left-right mirror reflection must produce exact `0.0` error on raw actor outputs, discrete mode routing, ADMM warm-start heads (`even` parity), and S6.2 projected commands.
-- **4-Tier Seed & Evaluation Discipline (Strict Anti-Hack Isolation)**:
-  - **Tier-0 Training**: Random episode seeds on Plan B (`universal_mixture`, `mixed_curriculum` — deliberately excluding `0B744`).
-  - **Tier-1 Frozen Development Panels** (checkpoint selection & tuning): `61231–61235` and `75121–75125` (evaluated under unmodified frozen safety layer AND S6.2).
-  - **Tier-2 Stress Matrix**: `81001–81003` (30-ac dense/complex, `mixed_full`, `65 km / 180 s` sensing).
-  - **Tier-2B Blind OOD Matrix** (never tuned against): `91001–91003` (36-ac ultra-dense, unseen `0B744` heavy quad, 40% packet loss + 24 s comm, `75 km / 200 s` sensing, hard 24-ac `mixed_full`).
-  - **Tier-3 Formal Holdout** (**SEALED — final reporting ONLY, never tune on these**): `12001–12005`.
+- **Mirror equivariance (Exact Z₂ Parity)**: Under `--equivariant-actor`, left-right mirror reflection MUST produce `0.0` error on raw actor outputs, discrete mode routing, ADMM warm-start heads (`even` parity), `v10.0` `_cruise_clear_masks` (`even` parity), and S8.5 projected commands.
+- **Strict Anti-Hack Seed Isolation**:
+  - **Tier-0 Training**: Random episode seeds on Plan B (`universal_mixture` / `real_airspace_mixture`, `mixed_curriculum` — deliberately excluding `0B744`).
+  - **Tier-1 Dev (`dev_12ac`)**: `61231–61233` (and `61231–61235` / `75121–75125`).
+  - **Tier-2B Blind OOD (`ood_24ac_b744`, `ood_36ac`)**: `91001–91003` (unseen `0B744` heavy quad & 36-ac bottleneck).
+  - **Tier-2C High-Density Random Heterogeneous (`rand_50ac_mixed`, `rand_80ac_mixed`)**: `95001–95003` (400 km random free-flight, asymmetric multi-hub, blind terminal mixed flow).
+  - **Tier-3 Formal Holdout**: **`12001–12005` — 100% SEALED** (never tune on these).
 
 ---
 
@@ -57,11 +57,11 @@ This file instructs autonomous coding and research agents on how to set up, veri
 ### Python Requirements
 
 - Python `3.10` – `3.12`
-- `torch` (CPU, CUDA, or PPU PyTorch build), `numpy`, `scipy`, `pytest`, plus BlueSky's lightweight runtime dependencies (`msgpack`, `pyzmq`, etc., listed in `bluesky-for-rl`).
+- `torch` (CUDA or CPU), `numpy`, `scipy`, `pytest`, plus BlueSky's lightweight runtime dependencies (`msgpack`, `pyzmq`, etc.).
 
 ### Clone External BlueSky Accelerator Branches
 
-This repo intentionally excludes `third_party/`. Clone the two branches of [`Reek12138/bluesky-for-rl`](https://github.com/Reek12138/bluesky-for-rl) into `third_party/`:
+`third_party/` and `baselines/sarl/third_party/` are excluded from git. Clone the two branches of [`Reek12138/bluesky-for-rl`](https://github.com/Reek12138/bluesky-for-rl):
 
 ```bash
 mkdir -p third_party
@@ -69,197 +69,147 @@ git clone -b plan-a-batched-cpu https://github.com/Reek12138/bluesky-for-rl.git 
 git clone -b plan-b-pytorch-gpu https://github.com/Reek12138/bluesky-for-rl.git third_party/bluesky-plan-b
 ```
 
-Verified reference commits:
-- `plan-a-batched-cpu`: `406a22fbf31c4e141442e1fc745b6b3c1c35fbd2`
-- `plan-b-pytorch-gpu`: `f38a7d9b200750b226c49af149b2d0b49b0e4772`
+Optional (only needed when running standalone training scripts inside `baselines/sarl/`):
+
+```bash
+mkdir -p baselines/sarl/third_party
+git clone https://github.com/Gu-2002/SARL.git baselines/sarl/third_party/SARL
+```
 
 ### `PYTHONPATH` Selection Rule
 
-Because both branches expose top-level package `bluesky`, set `PYTHONPATH` strictly per backend:
-- **Native evaluation / Plan A training (`--plan a` or `--plan native`)**:
+Because both BlueSky branches expose top-level package `bluesky`, set `PYTHONPATH` strictly per backend:
+- **Native `0.05 s` evaluation / Plan A (`eval.paper_benchmark`, `eval.bluesky_pair`, `--plan a`)**:
   ```bash
   export PYTHONPATH="third_party/bluesky-plan-a:."
   ```
-- **Plan B GPU/PPU training (`--plan b`) and full 123-test pytest run**:
+- **Plan B GPU training (`--plan b`, `scripts/train_v10.sh`) and full pytest**:
   ```bash
   export PYTHONPATH="third_party/bluesky-plan-b:."
   ```
 
-### Hardware Device Note (`--device cpu | ppu | cuda`)
-
-- All training and evaluation entrypoints accept `--device cpu`, `--device ppu`, or `--device cuda`.
-- `--device ppu` enforces the strict single **PPU-ZW810E** allocation guard used for published benchmarks; `--device cuda` runs directly on any NVIDIA CUDA GPU (`cuda:0`).
-- When running pytest on high-core CPU machines, set `OMP_NUM_THREADS=4 MKL_NUM_THREADS=4` to avoid OpenMP spinlock contention.
-
 ### Navigation Cache Deduplication Tip
 
-BlueSky generates a ~15.73 MiB navdata cache per fresh working directory. Reuse a single pre-generated navdata cache file across evaluation runs by passing `--navdata /path/to/navdata.dat`.
+BlueSky generates a ~15.7 MiB `navdata.p` cache per fresh working directory. Reuse a single pre-generated cache across parallel workers by passing `--navdata /path/to/navdata.p`.
 
 ---
 
 ## 3. Fast Verification Gate (Run Before & After Any Code Edit)
 
-### 3.1 Full Unit & Regression Suite (123 Tests)
+### 3.1 Full Unit & Regression Suite (136 Tests)
 
 ```bash
 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONPATH=third_party/bluesky-plan-b:. \
   python -B -m pytest tests -q -p no:cacheprovider
 ```
 
-Expected: `123 passed` (always pass `tests` explicitly so pytest does not collect duplicate `third_party/` BlueSky test suites).
+Expected: `136 passed` (covers geometry, S8.5 shield, mirror equivariance, `v10.0` efficiency synergy, and `baselines.classical_3d` / `baselines.sarl_evaluator`). Always pass `tests` explicitly so pytest does not collect duplicate `third_party/` BlueSky test suites.
 
-### 3.2 Geometry Kernel Micro-Benchmark
+To additionally verify the standalone SARL reproduction tests after cloning `Gu-2002/SARL` into `baselines/sarl/third_party/SARL`:
 
 ```bash
-python -B -m eval.benchmark_geometry --device cpu --batch 32 --repeat 5
-# On accelerator (PPU / CUDA):
-python -B -m eval.benchmark_geometry --device ppu --batch 512 --repeat 20
+PYTHONPATH=baselines/sarl/third_party/SARL:. \
+  python -B -m pytest baselines/sarl/tests -q -p no:cacheprovider
 ```
 
-### 3.3 Simulator Parity Checks
+### 3.2 Simulator Parity & Geometry Micro-Benchmark
 
 ```bash
+python -B -m eval.benchmark_geometry --device cuda --batch 512 --repeat 20
 PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.verify_plan_a
 PYTHONPATH=third_party/bluesky-plan-b:. python -B -m eval.verify_plan_b_ppu
 ```
 
 ---
 
-## 4. Reproducing Inference & Evaluation
+## 4. Reproducing Benchmarks, Baselines & Demos
 
-### 4.1 Native `0.05 s` Paired Evaluation (`eval.bluesky_pair`)
-
-**Frozen safety protocol** (unmodified release gate) vs **S6.2 lexicographic shield** (add `--infeasible-heading-escape --gap-mpc-horizontal-progress`):
+### 4.1 Unified 5-Tier (2,106-ac) Paper Benchmark (`eval.paper_benchmark`)
 
 ```bash
-PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.bluesky_pair \
-  --baseline <baseline.pt> \
-  --candidates <v61a_8k.pt> <v61_soup_40_60.pt> \
-  --output outputs/eval_dev_s62 \
-  --device cpu \
-  --seed 61231 --seeds 5 \
-  --aircraft 12 --control-dt 6.0 --max-steps 400 \
-  --admm-k 2 --admm-fallback 0 --component-projection \
-  --vertical-heading --directional-heading --dense-extra-rounds 2 \
-  --batched-layer-search --early-layer-search \
-  --exact-layer-forecast --batched-layer-margin 6.0 \
-  --joint-layer-search --joint-layer-reserve 10.0 \
-  --admm-communication-period 12.0 --admm-gap-policy mpc \
-  --infeasible-heading-escape --gap-mpc-horizontal-progress \
-  --ablation --ablate-baseline \
-  --parallel-pairs 6
+# 1) Ours-Fast (v10.0@3k + S8.5) — expected 100.00% (2106/2106, 0 col, 0 ex, 0 un, flt 18.38m, mksp 23.73m, thr 1.37/m)
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method rl --shield s85 --checkpoint <v10_checkpoint_0003000.pt> \
+  --workers 8 --device cuda --output outputs/bench_fast_s85.json
+
+# 2) Ours-Eco (v6.1a@8k + S8.5) — expected 100.00% (2106/2106, 0 col, 0 ex, 0 un, cost 11.81)
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method rl --shield s85 --checkpoint <v61a_checkpoint_0008000.pt> \
+  --workers 8 --device cuda --output outputs/bench_eco_s85.json
+
+# 3) Pure-S8.5 (Zero-RL Shield Baseline)
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method pure_s85 --shield s85 --workers 8 --device cuda --output outputs/bench_pure_s85.json
+
+# 4) Classical geometric baselines: uncontrolled / mvp_3d / vo_3d
+for m in uncontrolled mvp_3d vo_3d; do
+  PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+    --method "$m" --shield none --workers 8 --device cpu --output "outputs/bench_${m}.json"
+done
+
+# 5) ICML 2026 SARL + KSS baseline (using checkpoint trained via baselines/sarl/)
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method sarl --shield kss --checkpoint <sarl_actor.pth> \
+  --workers 8 --device cuda --output outputs/bench_sarl_kss.json
+
+# 6) Stress suites: Comms loss (60% / 24s) or ADS-B noise (100m / 1.5 m/s / 25ft)
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method rl --shield s85 --checkpoint <ckpt.pt> \
+  --comm-period 24.0 --packet-loss 0.60 --workers 8 --device cuda --output outputs/bench_comm60.json
+
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.paper_benchmark \
+  --method rl --shield s85 --checkpoint <ckpt.pt> \
+  --noise-pos-m 100 --noise-vel-mps 1.5 --noise-alt-ft 25 \
+  --workers 8 --device cuda --output outputs/bench_adsb100m.json
 ```
 
-- **Development panels**: `--seed 61231` (Panel 1) and `--seed 75121` (Panel 2).
-- **Cold-start ADMM ablation**: add `--cold-start-admm`.
-- **Heterogeneous / OOD sweeps**: add `--fleet-profile mixed_full` (or `b744`), `--detection-km 75 --horizon-seconds 200`, `--aircraft 36`, or `--admm-packet-loss 0.4 --admm-communication-period 24`.
-- **Formal holdout** (final reporting ONLY): `--seed 12001` (currently **sealed** for v2–v6).
-
-### 4.2 Multi-Scale, Multi-Count & Complex-Airspace Matrix (`eval.multiscale_benchmark`)
+### 4.2 Recording 20-Scenario × 9-Algorithm Interactive Demos (`eval.record_demo_trajectories`)
 
 ```bash
-PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.multiscale_benchmark \
-  --baseline <baseline.pt> \
-  --candidates <v61a_8k.pt> \
-  --output outputs/multiscale_matrix \
-  --device cpu --parallel-pairs 6
+PYTHONPATH=third_party/bluesky-plan-a:. python -B -m eval.record_demo_trajectories \
+  --eco-checkpoint <v61a_checkpoint_0008000.pt> \
+  --fast-checkpoint <v10_checkpoint_0003000.pt> \
+  --sarl-checkpoint <sarl_press_actor.pth> \
+  --workers 8 --device cuda --output outputs/report_demos_v10.json
 ```
 
-### 4.3 Verifying the Stage Acceptance Gate & Paper Suite (Exp 1–6)
+### 4.3 SARL (ICML 2026) Standalone Sub-Project (`baselines/sarl/`)
 
-```bash
-python -B -m eval.stage_acceptance <outputs/eval_formal_holdout/comparison.json>
-```
-
-Paper matrix runners (all require a verified `acceptance.json` and matching checkpoint):
-- `eval.bluesky_figure4_matrix` (Exp 1 Figure 4: Geo vs SARL+KSS vs Hold+KSS)
-- `eval.bluesky_paper_generalization` (Exp 2 unseen 13/15/17 routes & Exp 3 30/50/80-ac scaling)
-- `eval.bluesky_paper_exp4` (Exp 4 30-ac head-on, ±15° yaw, 25 perturbations)
-- `eval.bluesky_paper_exp5` (Exp 5 61-config ADMM communication matrix)
-- `eval.bluesky_paper_exp6` (Exp 6 ablations: 24-step vs 1-step, no projection, no potential edges, KSS substitution)
-- `eval.bluesky_paper_audit` (Full SHA-256 artifact & protocol audit)
+See [`baselines/sarl/README.md`](baselines/sarl/README.md) for standalone Case 1/2/3 CTDE training, Figure 4 route preparation, and no-rejoin ablation reproduction.
 
 ---
 
-## 5. Reproducing Training (Stage 0 → Stage 1 v6.1 → Stage 2)
+## 5. Reproducing Training (v6.1a Eco → v10.0 Fast)
 
-### Stage 0: Analytical Expert Data Generation & Behavior Cloning (BC Initialization)
+### 5.1 Stage 1 Eco Base (`v6.1a`)
 
-```bash
-python -B -m train.pilot_data \
-  --reference <reference_geometry_solver_dir> \
-  --output outputs/stage0/data \
-  --train 2048 --validation 384 --ood 384 \
-  --aircraft 6 --workers 6 --with-altitude
+Train the sparse low-cost `v6.1a` equivariant `v5` GraphFormer base (`512` GPU airspaces, `universal_mixture` + `mixed_curriculum`, `--safe-hold-weight 0.12 --corridor-barrier-weight 0.25`) for 12,000 updates and select the balanced `checkpoint-0008000.pt` via native dev panels + 4-case Critic Q audit + `0.0` mirror error audit.
 
-python -B -m train.behavior_clone \
-  --data outputs/stage0/data \
-  --output outputs/stage0/bc_model \
-  --device ppu --epochs 12 --batch 32 --width 256 --seed 21701
-```
+### 5.2 Stage 1b Fast Efficiency-Synergy (`v10.0`, ~32 min on single RTX 4090)
 
-### Stage 1: Plan B Single-PPU `v6.1` Equivariant v5 GraphFormer Training
-
-Runs on a single PPU/GPU (`512` device-resident airspaces, `v5` 6.04M equivariant GraphFormer, `universal_mixture` 65/35 + `mixed_curriculum` heterogeneous fleet + multi-scale sensing + 7-term coordinated loss + S6.1/S6.2 heading-escape distillation):
+Run the parameterized launcher [`scripts/train_v10.sh`](scripts/train_v10.sh):
 
 ```bash
-PYTHONPATH=third_party/bluesky-plan-b:. python -B -m train.bluesky_td3 \
-  --plan b --device ppu \
-  --output outputs/v61a_univ65_mc24_12k \
-  --initialize <v5_or_v4_init_checkpoint.pt> \
-  --initialize-critic \
-  --v5-architecture --equivariant-actor \
-  --family universal_mixture --fleet-profile mixed_curriculum \
-  --timed-departures --physics64 \
-  --envs 512 --aircraft 24 \
-  --sim-dt 0.25 --control-dt 6.0 --max-steps 400 \
-  --performance-calibration configs/b737_legacy_cruise.json \
-  --detection-km 50 --multi-scale-sensing-fraction 0.35 \
-  --selected-altitude-observation --cross-track-observation \
-  --admm-k 2 --admm-fallback 0 --component-projection \
-  --vertical-heading --directional-heading --dense-extra-rounds 2 \
-  --batched-layer-search --early-layer-search \
-  --exact-layer-forecast --batched-layer-margin 6.0 \
-  --joint-layer-search --joint-layer-reserve 10.0 \
-  --admm-communication-period 12 --admm-gap-policy mpc \
-  --infeasible-heading-escape --gap-mpc-horizontal-progress \
-  --projected-target-action --projected-actor-ste \
-  --executed-action-critic --condition-raw-critic --raw-collision-critic \
-  --mirror-replay --stratified-replay --balance-protection-terminal-replay \
-  --return-window 24 --multi-step-return --window-terminal-events \
-  --distill-unprotected-projection --distill-gap-mpc \
-  --per-aircraft-distill-feasible --equivariant-distill-teacher \
-  --zero-proposal-distill-teacher --distill-heading-escape \
-  --hold-act-balanced-projection --projection-hold-fraction 0.35 \
-  --actor-dense-risk --actor-overlap-risk \
-  --actor-risk-vertical-margin 3.0 --actor-risk-horizontal-margin 500 \
-  --actor-risk-topk 8 --actor-risk-heading-scale 2.5 \
-  --shaped-reward --lookahead-weight 0.7 --raw-risk-weight 0.85 \
-  --navigation-weight 1.5 --safe-navigation-weight 0.20 \
-  --projection-weight 0.14 --coordination-weight 0.15 \
-  --safe-hold-weight 0.12 --corridor-barrier-weight 0.25 \
-  --actor-q-weight 0.45 --raw-q-weight 0.20 \
-  --maneuver-lr-scale 1.5 --critic-huber-beta 1.0 \
-  --batch 64 --inference-batch 256 --updates 10 --replay 8192 \
-  --learning-rate 1.0e-4 --cosine-updates 12000 \
-  --target-updates 12000 --checkpoint-every 2000
+INIT_CKPT=<v61a_checkpoint_0008000.pt> \
+OUT_DIR=outputs/v10_eff_run \
+DEVICE=cuda \
+bash scripts/train_v10.sh
 ```
 
-**Checkpoint Selection & Model-Soup Protocol (Critical)**:
-- Evaluate every `2,000` updates (`2k..12k`) on **both** native `0.05 s` frozen development panels (`61231–61235` and `75121–75125`, protected & raw), 4-case native Critic Q ranking (`eval.bluesky_team_preference_audit`), and 256-state mirror symmetry audit.
-- Never select solely by final update step: in `v6.1a`, **`8k`** achieved the balanced optimum (`Frozen Dev 718/720 c=0`, `Q=4/4`, `Mirror=0.0`, `Raw 665/720`), and a zero-compute linear soup `0.4 * v5.1a@8k + 0.6 * v6.1a@8k` (`v6.1-Soup-40-60`) lifted Dev Raw to `680/720 (94.44%, dev-61231 96.94%)` while retaining `Q=4/4` and `Mirror=0.0`.
-
-### Stage 2: Plan A Native `0.05 s` High-Fidelity Refinement (`train.bluesky_stage2`)
-
-Optional short high-fidelity refinement using native Plan A (`9 workers × 8 envs`, `dt=0.05 s`, LR = `1/5` of Stage 1), gated by dual-panel native development evaluation and 4-case Critic Q early stopping (`< 3/4` or 2 consecutive regressions retains the incoming Stage 1 checkpoint).
+Key `v10.0` design flags (implemented in `train/td3.py` & `train/bluesky_td3.py`, verified by `tests/test_td3_v10_efficiency.py`):
+- `--efficiency-reward-weight 0.60`: rewards rapid collision-free forward progress.
+- `--cruise-efficiency-weight 0.35 --cruise-target-speed 0.925`: mirror-even cruise acceleration loss active ONLY on `_cruise_clear_masks` (zero 3D conflict risk within 150 s lookahead).
+- `exclude_hold` in `_navigation_loss` & `exclude_mask` in `_anchor_loss`: prevents HOLD/Eco-anchor losses from fighting cruise speedup on clear aircraft while preserving full anchor stability on conflicting aircraft.
+- `--intervention-penalty 0.10`: penalizes fighting the S8.5 shield so safety interventions stay low (`PF 298 → 164`).
+- Evaluate checkpoints at `1500 / 3000 / 4500` updates on native `0.05 s` benchmark; **`checkpoint-0003000.pt`** achieves the `100.00%` zero-collision Pareto optimum.
 
 ---
 
 ## 6. Hard-Won Engineering Pitfalls for Agents
 
-1. **NEVER report Plan B (`dt=0.25 s`) or 6 s control-frame checks as final metrics.** Plan B can hide brief mid-step intrusions; all publishable metrics MUST come from native `bs.sim.step()` (`dt=0.05 s`, frame-by-frame audit).
+1. **NEVER report Plan B (`dt=0.25 s`) or 6 s control-frame checks as final metrics.** All publishable results MUST come from native `bs.sim.step()` (`dt=0.05 s`, frame-by-frame audit).
 2. **NEVER tune on Blind OOD (`91001–91003`) or Formal Holdout (`12001–12005`).** Keep `12001–12005` sealed until final release evaluation.
-3. **NEVER disable `--exact-layer-forecast` or `--batched-layer-margin 6.0` in release evaluations.** Linear altitude extrapolation underestimates climb inertia by `2 mm – 25 cm`, causing false-safe grazing collisions during dense crossings.
-4. **NEVER break `--equivariant-actor` or ADMM warm-start reflection parity.** After any change to `envs/observations.py`, `envs/bluesky_graph.py`, `envs/bluesky_safety.py`, `eval/admm_gap_mpc.py`, or `models/graphformer.py`, verify exact `0.0` mirror error via `pytest` and a frozen-state symmetry audit.
-5. **Preserve S6.2 lexicographic priority.** In `envs/bluesky_safety.py` and `eval/admm_gap_mpc.py`, collision avoidance and CPA maximization MUST strictly dominate corridor-wall distance; corridor-wall preference is only a safe tie-breaker.
-6. **Keep git clean.** Never commit `third_party/`, `*.pt` weights, `navdata` caches, logs, internal cluster paths in Python code, or tokens/credentials. Always run `python -B` and `-p no:cacheprovider`.
+3. **NEVER read cross-track from the wrong node index.** `CROSS_TRACK_NODE_FEATURE = 9` in `envs/bluesky_graph.py` (never index `23`).
+4. **NEVER break exact Z₂ mirror equivariance.** After modifying `envs/bluesky_graph.py`, `envs/bluesky_safety.py`, `eval/admm_gap_mpc.py`, `models/graphformer.py`, or `train/td3.py` (`_cruise_clear_masks`), run `pytest tests/test_td3_v10_efficiency.py tests/test_geometry.py`.
+5. **Preserve S8.5 lexicographic priority.** Collision avoidance and CPA clearance MUST strictly dominate corridor-wall distance; corridor-wall preference is only a safe tie-breaker, and Tier 5 corridor wall shield never introduces a new 3D conflict.
+6. **Keep git 100% clean & open-source safe.** Never commit `third_party/`, `baselines/sarl/third_party/`, `*.pt`/`*.pth` weights, `navdata.p` caches, logs, `.DS_Store`, internal cluster paths, usernames, or tokens/credentials. Always run `python -B` and `-p no:cacheprovider`.

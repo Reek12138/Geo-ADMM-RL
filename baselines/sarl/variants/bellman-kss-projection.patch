@@ -1,0 +1,132 @@
+--- a/scripts/paper_ctde.py
++++ b/scripts/paper_ctde.py
+@@ -23,6 +23,7 @@
+     ego: np.ndarray
+     neighbors: np.ndarray
+     mask: np.ndarray
++    shield_state: np.ndarray
+ 
+     @classmethod
+     def collect(cls, ids, states, neighbor_limit):
+@@ -34,6 +35,7 @@
+             np.asarray([states[acid]["mask"] for acid in ids], dtype=np.bool_).reshape(
+                 -1, neighbor_limit
+             ),
++            np.tile(np.array([-1.0, 0.0, 0.0, 0.0], dtype=np.float32), (len(ids), 1)),
+         )
+ 
+ 
+@@ -105,6 +107,33 @@
+     return actions.reshape(batch, count, 3)
+ 
+ 
++def kss_altitude_clip_cutoffs(current_altitude_ft):
++    """Return the last low and first high float32 actions clipped by BlueSky."""
++    low = np.float32(min(-0.1, (20_000 - current_altitude_ft) / 300.0))
++    if current_altitude_ft + low * 300.0 >= 20_000 or low >= -0.1:
++        low = np.nextafter(low, np.float32(-np.inf))
++    high = np.float32(max(0.1, (21_000 - current_altitude_ft) / 300.0))
++    if current_altitude_ft + high * 300.0 <= 21_000 or high <= 0.1:
++        high = np.nextafter(high, np.float32(np.inf))
++    return low, high
++
++
++def apply_bellman_shield(action, shield_state):
++    """Map raw actions to the public KSS output from recorded pre-action state."""
++    level, forced_altitude, low, high = shield_state.unbind(-1)
++    speed, altitude, heading = action.unbind(-1)
++    precaution = level == 1
++    emergency = level == 2
++    speed = torch.where(precaution, -0.2, speed)
++    heading = torch.where(precaution, 1.0, heading)
++    speed = torch.where(emergency, 0.0, speed)
++    heading = torch.where(emergency, 0.0, heading)
++    altitude = torch.where(emergency, forced_altitude, altitude)
++    out_of_bounds = (altitude <= low) | (altitude >= high)
++    altitude = torch.where((level >= 0) & ~emergency & out_of_bounds, 0.0, altitude)
++    return torch.stack((speed, altitude, heading), dim=-1)
++
++
+ class CentralAgent(AlignedLocalAgent):
+     def __init__(self, ego_dim, neighbor_dim, hidden_dim, action_dim, device):
+         self.device = device
+@@ -139,8 +168,16 @@
+         reward = torch.as_tensor(reward, device=self.device, dtype=torch.float32).unsqueeze(-1)
+         terminal = torch.as_tensor(terminal, device=self.device, dtype=torch.float32).unsqueeze(-1)
+ 
++        shield_state = np.zeros((*next_ego.shape[:2], 4), dtype=np.float32)
++        shield_state[..., 0] = -1
++        for row, obs in zip(shield_state, following, strict=True):
++            row[:len(obs.ego)] = obs.shield_state
++        shield_state = torch.as_tensor(shield_state, device=self.device)
+         with torch.no_grad():
+-            next_action = joint_actor_actions(self.target_actor, next_ego, next_neighbors, next_mask)
++            raw_next = joint_actor_actions(self.target_actor, next_ego, next_neighbors, next_mask)
++            next_action = apply_bellman_shield(raw_next, shield_state)
++            changed = ((next_action != raw_next).any(dim=-1) & next_alive).sum()
++            next_action_change_fraction = changed / next_alive.sum().clamp_min(1)
+             target = reward + (1 - terminal) * self.gamma * self.target_critic(
+                 next_ego, next_action, next_alive
+             )
+@@ -157,8 +194,11 @@
+         self.actor_optimizer.step()
+         self._soft_update(self.actor, self.target_actor)
+         self._soft_update(self.critic, self.target_critic)
+-        diagnostics = torch.stack((critic_loss.detach(), actor_loss.detach(), target.mean())).cpu()
+-        return dict(zip(("critic_loss", "actor_loss", "target_q_mean"), diagnostics.tolist(), strict=True))
++        diagnostics = torch.stack((
++            critic_loss.detach(), actor_loss.detach(), target.mean(), next_action_change_fraction,
++        )).cpu()
++        fields = ("critic_loss", "actor_loss", "target_q_mean", "target_kss_change_fraction")
++        return dict(zip(fields, diagnostics.tolist(), strict=True))
+ 
+ 
+ class JointControl:
+@@ -371,6 +411,10 @@
+         for i, acid in enumerate(ids):
+             executed[i], level = self._apply_phase2_shield(acid, raw[i], neighbors[acid])
+             shielded[i] = level > 0
++            if self.cfg.mode == "train" and self.cfg.kss_enabled:
++                index = bs.traf.id2idx(acid)
++                low, high = kss_altitude_clip_cutoffs(bs.traf.alt[index] * 3.28084)
++                following.shield_state[i] = (level, executed[i, 1], low, high)
+             if self.cfg.recover_kss_route:
+                 self._resume_shielded_route(acid, raw[i], executed[i], level, neighbors[acid])
+             applied = self._apply_incremental_action(acid, executed[i])
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -177,6 +177,7 @@
+             if central:
+                 self.num_intruders = self.curriculum[0][1] - 1
+                 self.recover_kss_route = args.recover_kss_route
++                self.kss_enabled = not args.without_kss
+ 
+     class Controller(controller_base):
+         def step(self):
+@@ -325,6 +326,7 @@
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
+         "target_router": "gumbel",
++        "bellman_action": "kss_projected" if central else "raw",
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "target_router", "upstream_commit")
++            "critic_action_fusion", "target_router", "bellman_action", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -64,6 +64,7 @@
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
+     state["identity"].setdefault("target_router", "deterministic")
++    state["identity"].setdefault("bellman_action", "raw")
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

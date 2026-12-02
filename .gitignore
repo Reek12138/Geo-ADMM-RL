@@ -15,8 +15,9 @@ build/
 venv/
 env/
 
-# External BlueSky checkouts (clone Reek12138/bluesky-for-rl here)
+# External BlueSky & upstream SARL checkouts
 third_party/
+baselines/sarl/third_party/
 
 # Model checkpoints, datasets, caches & runtime outputs
 *.pt

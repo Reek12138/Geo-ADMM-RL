@@ -1,0 +1,2493 @@
+{
+  "protocol": {
+    "simulator": "Native BlueSky dt=0.05 s frame-by-frame audit (fast=False)",
+    "control_dt_s": 6.0,
+    "comm_period_s": 12.0,
+    "separation_horizontal_km": 5.0,
+    "separation_vertical_ft": 300.0,
+    "corridor_half_width_km": 20.0,
+    "kinematics": "Strict per-ICAO vs_def (5.60-9.00 m/s) & bank_def (20-28 deg)",
+    "tiers_count": 5,
+    "cells_count": 20,
+    "episodes_per_method": 60,
+    "aircraft_per_method": 2106,
+    "formal_holdout_seeds_12001_12005": "SEALED",
+    "hardware_benchmark_reference": "Single RTX 4090 GPU & Single-Core CPU"
+  },
+  "suite1_main_2106ac": {
+    "uncontrolled": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 781,
+        "collisions": 1055,
+        "exits": 256,
+        "unresolved": 14,
+        "pf": 0,
+        "arr_pct": 37.08,
+        "colfree_pct": 49.91,
+        "cost": 0.0,
+        "mean_deg": 1.55,
+        "mean_dec_ms": 0.06,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 182,
+          "collisions": 204,
+          "exits": 56,
+          "unresolved": 8,
+          "pf": 0,
+          "arr_pct": 40.44,
+          "colfree_pct": 54.67,
+          "cost": 0.0,
+          "mean_deg": 0.84,
+          "mean_dec_ms": 0.06,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 243,
+          "collisions": 392,
+          "exits": 79,
+          "unresolved": 6,
+          "pf": 0,
+          "arr_pct": 33.75,
+          "colfree_pct": 45.56,
+          "cost": 0.0,
+          "mean_deg": 1.29,
+          "mean_dec_ms": 0.07,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 161,
+          "collisions": 240,
+          "exits": 31,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 37.27,
+          "colfree_pct": 44.44,
+          "cost": 0.0,
+          "mean_deg": 2.38,
+          "mean_dec_ms": 0.06,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 141,
+          "collisions": 129,
+          "exits": 18,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 48.96,
+          "colfree_pct": 55.21,
+          "cost": 0.0,
+          "mean_deg": 1.72,
+          "mean_dec_ms": 0.06,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 54,
+          "collisions": 90,
+          "exits": 72,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 25.0,
+          "colfree_pct": 58.33,
+          "cost": 0.0,
+          "mean_deg": 1.38,
+          "mean_dec_ms": 0.05,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "mvp_3d": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1234,
+        "collisions": 872,
+        "exits": 0,
+        "unresolved": 0,
+        "pf": 0,
+        "arr_pct": 58.59,
+        "colfree_pct": 58.59,
+        "cost": 28.3,
+        "mean_deg": 2.03,
+        "mean_dec_ms": 4.96,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 442,
+          "collisions": 278,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 61.39,
+          "colfree_pct": 61.39,
+          "cost": 24.67,
+          "mean_deg": 1.65,
+          "mean_dec_ms": 16.11,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 338,
+          "collisions": 112,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 75.11,
+          "colfree_pct": 75.11,
+          "cost": 17.39,
+          "mean_deg": 1.12,
+          "mean_dec_ms": 7.92,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 200,
+          "collisions": 232,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 46.3,
+          "colfree_pct": 46.3,
+          "cost": 26.08,
+          "mean_deg": 2.75,
+          "mean_dec_ms": 3.64,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 144,
+          "collisions": 144,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 50.0,
+          "colfree_pct": 50.0,
+          "cost": 27.08,
+          "mean_deg": 2.25,
+          "mean_dec_ms": 2.08,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 110,
+          "collisions": 106,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 50.93,
+          "colfree_pct": 50.93,
+          "cost": 37.88,
+          "mean_deg": 2.06,
+          "mean_dec_ms": 0.71,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "vo_3d": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1782,
+        "collisions": 307,
+        "exits": 11,
+        "unresolved": 6,
+        "pf": 0,
+        "arr_pct": 84.62,
+        "colfree_pct": 85.42,
+        "cost": 28.77,
+        "mean_deg": 2.12,
+        "mean_dec_ms": 14.89,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 639,
+          "collisions": 78,
+          "exits": 3,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 88.75,
+          "colfree_pct": 89.17,
+          "cost": 22.18,
+          "mean_deg": 2.03,
+          "mean_dec_ms": 36.96,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 422,
+          "collisions": 26,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 93.78,
+          "colfree_pct": 94.22,
+          "cost": 14.7,
+          "mean_deg": 1.29,
+          "mean_dec_ms": 13.53,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 307,
+          "collisions": 119,
+          "exits": 3,
+          "unresolved": 3,
+          "pf": 0,
+          "arr_pct": 71.06,
+          "colfree_pct": 72.45,
+          "cost": 43.4,
+          "mean_deg": 3.01,
+          "mean_dec_ms": 21.3,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 234,
+          "collisions": 48,
+          "exits": 5,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 81.25,
+          "colfree_pct": 83.33,
+          "cost": 33.47,
+          "mean_deg": 2.23,
+          "mean_dec_ms": 10.1,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 180,
+          "collisions": 36,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 83.33,
+          "colfree_pct": 83.33,
+          "cost": 26.22,
+          "mean_deg": 1.93,
+          "mean_dec_ms": 3.47,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "sarl_5k_raw": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 934,
+        "collisions": 1078,
+        "exits": 91,
+        "unresolved": 3,
+        "pf": 0,
+        "arr_pct": 44.35,
+        "colfree_pct": 48.81,
+        "cost": 43.9,
+        "mean_dec_ms": 1.09
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 227,
+          "collisions": 196,
+          "exits": 25,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 50.44,
+          "colfree_pct": 56.44,
+          "cost": 45.73,
+          "mean_dec_ms": 1.89
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 300,
+          "collisions": 390,
+          "exits": 29,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 41.67,
+          "colfree_pct": 45.83,
+          "cost": 36.96,
+          "mean_dec_ms": 0.98
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 176,
+          "collisions": 250,
+          "exits": 6,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 40.74,
+          "colfree_pct": 42.13,
+          "cost": 22.15,
+          "mean_dec_ms": 0.94
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 142,
+          "collisions": 140,
+          "exits": 6,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 49.31,
+          "colfree_pct": 51.39,
+          "cost": 38.55,
+          "mean_dec_ms": 0.93
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 89,
+          "collisions": 102,
+          "exits": 25,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 41.2,
+          "colfree_pct": 52.78,
+          "cost": 64.51,
+          "mean_dec_ms": 0.95
+        }
+      }
+    },
+    "sarl_5k_kss": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1240,
+        "collisions": 630,
+        "exits": 232,
+        "unresolved": 4,
+        "pf": 0,
+        "arr_pct": 58.88,
+        "colfree_pct": 70.09,
+        "cost": 105.54,
+        "mean_dec_ms": 0.95
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 307,
+          "collisions": 80,
+          "exits": 60,
+          "unresolved": 3,
+          "pf": 0,
+          "arr_pct": 68.22,
+          "colfree_pct": 82.22,
+          "cost": 108.22,
+          "mean_dec_ms": 0.95
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 419,
+          "collisions": 206,
+          "exits": 95,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 58.19,
+          "colfree_pct": 71.39,
+          "cost": 106.25,
+          "mean_dec_ms": 1.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 229,
+          "collisions": 186,
+          "exits": 17,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 53.01,
+          "colfree_pct": 56.94,
+          "cost": 80.07,
+          "mean_dec_ms": 0.94
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 165,
+          "collisions": 106,
+          "exits": 17,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 57.29,
+          "colfree_pct": 63.19,
+          "cost": 99.06,
+          "mean_dec_ms": 0.93
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 120,
+          "collisions": 52,
+          "exits": 43,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 55.56,
+          "colfree_pct": 75.93,
+          "cost": 125.15,
+          "mean_dec_ms": 0.94
+        }
+      }
+    },
+    "sarl_press_kss": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1251,
+        "collisions": 834,
+        "exits": 15,
+        "unresolved": 6,
+        "pf": 0,
+        "arr_pct": 59.4,
+        "colfree_pct": 60.4,
+        "cost": 122.73,
+        "mean_dec_ms": 0.95
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 321,
+          "collisions": 124,
+          "exits": 5,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 71.33,
+          "colfree_pct": 72.44,
+          "cost": 168.73,
+          "mean_dec_ms": 0.96
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 440,
+          "collisions": 276,
+          "exits": 4,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 61.11,
+          "colfree_pct": 61.67,
+          "cost": 180.42,
+          "mean_dec_ms": 1.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 218,
+          "collisions": 209,
+          "exits": 1,
+          "unresolved": 4,
+          "pf": 0,
+          "arr_pct": 50.46,
+          "colfree_pct": 51.62,
+          "cost": 102.79,
+          "mean_dec_ms": 0.94
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 166,
+          "collisions": 117,
+          "exits": 3,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 57.64,
+          "colfree_pct": 59.38,
+          "cost": 84.05,
+          "mean_dec_ms": 0.92
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 106,
+          "collisions": 108,
+          "exits": 2,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 49.07,
+          "colfree_pct": 50.0,
+          "cost": 109.97,
+          "mean_dec_ms": 0.94
+        }
+      }
+    },
+    "vanilla_td3_raw": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1485,
+        "collisions": 620,
+        "exits": 1,
+        "unresolved": 0,
+        "pf": 0,
+        "arr_pct": 70.51,
+        "colfree_pct": 70.56,
+        "cost": 14.07,
+        "mean_dec_ms": 3.99
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 384,
+          "collisions": 66,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 85.33,
+          "colfree_pct": 85.33,
+          "cost": 13.65,
+          "mean_dec_ms": 4.19
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 531,
+          "collisions": 188,
+          "exits": 1,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 73.75,
+          "colfree_pct": 73.89,
+          "cost": 18.57,
+          "mean_dec_ms": 3.96
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 236,
+          "collisions": 196,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 54.63,
+          "colfree_pct": 54.63,
+          "cost": 13.66,
+          "mean_dec_ms": 3.97
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 194,
+          "collisions": 94,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 67.36,
+          "colfree_pct": 67.36,
+          "cost": 11.98,
+          "mean_dec_ms": 3.93
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 140,
+          "collisions": 76,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 64.81,
+          "colfree_pct": 64.81,
+          "cost": 13.71,
+          "mean_dec_ms": 3.95
+        }
+      }
+    },
+    "vanilla_td3_s85": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2101,
+        "collisions": 2,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 240,
+        "arr_pct": 99.76,
+        "colfree_pct": 99.91,
+        "cost": 19.23,
+        "mean_dec_ms": 32.09
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 720,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 63,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 18.54,
+          "mean_dec_ms": 40.11
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 449,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 1,
+          "arr_pct": 99.78,
+          "colfree_pct": 100.0,
+          "cost": 12.81,
+          "mean_dec_ms": 33.92
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 429,
+          "collisions": 2,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 133,
+          "arr_pct": 99.31,
+          "colfree_pct": 99.54,
+          "cost": 25.24,
+          "mean_dec_ms": 33.4
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 287,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 23,
+          "arr_pct": 99.65,
+          "colfree_pct": 100.0,
+          "cost": 23.8,
+          "mean_dec_ms": 30.22
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 20,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 15.73,
+          "mean_dec_ms": 27.54
+        }
+      }
+    },
+    "geo_admm_v80_raw": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 1901,
+        "collisions": 195,
+        "exits": 4,
+        "unresolved": 6,
+        "pf": 0,
+        "arr_pct": 90.27,
+        "colfree_pct": 90.74,
+        "cost": 37.91,
+        "mean_deg": 2.12,
+        "mean_dec_ms": 20.68,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 438,
+          "collisions": 10,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 97.33,
+          "colfree_pct": 97.78,
+          "cost": 23.91,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 20.52,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 265,
+          "collisions": 20,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 92.01,
+          "colfree_pct": 93.06,
+          "cost": 41.12,
+          "mean_deg": 2.29,
+          "mean_dec_ms": 20.31,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 204,
+          "collisions": 12,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 94.44,
+          "colfree_pct": 94.44,
+          "cost": 33.12,
+          "mean_deg": 1.89,
+          "mean_dec_ms": 20.31,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 351,
+          "collisions": 77,
+          "exits": 2,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 81.25,
+          "colfree_pct": 82.18,
+          "cost": 49.72,
+          "mean_deg": 2.97,
+          "mean_dec_ms": 21.08,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 643,
+          "collisions": 76,
+          "exits": 1,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 89.31,
+          "colfree_pct": 89.44,
+          "cost": 41.46,
+          "mean_deg": 2.05,
+          "mean_dec_ms": 21.55,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "geo_admm_v80_s85": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2102,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 4,
+        "pf": 93,
+        "arr_pct": 99.81,
+        "colfree_pct": 100.0,
+        "cost": 25.64,
+        "mean_deg": 2.06,
+        "mean_dec_ms": 48.98,
+        "comm_kbps_per_ac": 0.0118
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 720,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 23,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 26.12,
+          "mean_deg": 2.08,
+          "mean_dec_ms": 55.57,
+          "comm_kbps_per_ac": 0.0108
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 15.56,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 50.48,
+          "comm_kbps_per_ac": 0.0065
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 431,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 37,
+          "arr_pct": 99.77,
+          "colfree_pct": 100.0,
+          "cost": 34.39,
+          "mean_deg": 2.82,
+          "mean_dec_ms": 50.83,
+          "comm_kbps_per_ac": 0.015
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 287,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 16,
+          "arr_pct": 99.65,
+          "colfree_pct": 100.0,
+          "cost": 31.55,
+          "mean_deg": 2.21,
+          "mean_dec_ms": 47.99,
+          "comm_kbps_per_ac": 0.013
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 6,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 20.67,
+          "mean_deg": 1.82,
+          "mean_dec_ms": 44.37,
+          "comm_kbps_per_ac": 0.0121
+        }
+      }
+    },
+    "geo_admm_v9_soup_s85": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2098,
+        "collisions": 0,
+        "exits": 2,
+        "unresolved": 6,
+        "pf": 127,
+        "arr_pct": 99.62,
+        "colfree_pct": 100.0,
+        "cost": 24.85,
+        "mean_deg": 2.08,
+        "mean_dec_ms": 48.49,
+        "comm_kbps_per_ac": 0.012
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 10,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.71,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 49.32,
+          "comm_kbps_per_ac": 0.0068
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 429,
+          "collisions": 0,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 67,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 36.01,
+          "mean_deg": 2.91,
+          "mean_dec_ms": 50.22,
+          "comm_kbps_per_ac": 0.0155
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 39.02,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 48.08,
+          "comm_kbps_per_ac": 0.0133
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 9,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 16.63,
+          "mean_deg": 1.79,
+          "mean_dec_ms": 43.14,
+          "comm_kbps_per_ac": 0.0119
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 719,
+          "collisions": 0,
+          "exits": 1,
+          "unresolved": 0,
+          "pf": 30,
+          "arr_pct": 99.86,
+          "colfree_pct": 100.0,
+          "cost": 19.7,
+          "mean_deg": 2.08,
+          "mean_dec_ms": 56.63,
+          "comm_kbps_per_ac": 0.0107
+        }
+      }
+    },
+    "pure_s85_norl": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2101,
+        "collisions": 0,
+        "exits": 1,
+        "unresolved": 4,
+        "pf": 298,
+        "arr_pct": 99.76,
+        "cost": 18.5,
+        "iv_per_ac": 5.73,
+        "sched_iv_per_ac": 2.23,
+        "mean_flight_min": 21.92,
+        "makespan_min": 28.21,
+        "throughput_per_min": 1.156,
+        "mean_cas_kts": 245.3
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 719,
+          "collisions": 0,
+          "exits": 1,
+          "unresolved": 0,
+          "pf": 67,
+          "arr_pct": 99.86,
+          "cost": 17.34,
+          "iv_per_ac": 5.87,
+          "sched_iv_per_ac": 2.11,
+          "mean_flight_min": 25.52,
+          "makespan_min": 39.39,
+          "throughput_per_min": 2.041,
+          "mean_cas_kts": 235.1
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 3,
+          "arr_pct": 99.56,
+          "cost": 11.87,
+          "iv_per_ac": 4.27,
+          "sched_iv_per_ac": 1.42,
+          "mean_flight_min": 25.11,
+          "makespan_min": 39.02,
+          "throughput_per_min": 1.288,
+          "mean_cas_kts": 235.7
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 430,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 193,
+          "arr_pct": 99.54,
+          "cost": 31.06,
+          "iv_per_ac": 7.99,
+          "sched_iv_per_ac": 3.66,
+          "mean_flight_min": 17.84,
+          "makespan_min": 27.85,
+          "throughput_per_min": 1.328,
+          "mean_cas_kts": 248.8
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 288,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 24,
+          "arr_pct": 100.0,
+          "cost": 15.03,
+          "iv_per_ac": 4.66,
+          "sched_iv_per_ac": 1.91,
+          "mean_flight_min": 16.25,
+          "makespan_min": 21.07,
+          "throughput_per_min": 1.142,
+          "mean_cas_kts": 278.4
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 11,
+          "arr_pct": 100.0,
+          "cost": 15.72,
+          "iv_per_ac": 5.23,
+          "sched_iv_per_ac": 1.88,
+          "mean_flight_min": 19.0,
+          "makespan_min": 22.22,
+          "throughput_per_min": 0.542,
+          "mean_cas_kts": 248.5
+        }
+      }
+    },
+    "ours_eco_v61a_s85": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2106,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 0,
+        "pf": 190,
+        "arr_pct": 100.0,
+        "cost": 11.81,
+        "iv_per_ac": 5.39,
+        "sched_iv_per_ac": 2.15,
+        "mean_flight_min": 21.66,
+        "makespan_min": 27.42,
+        "throughput_per_min": 1.189,
+        "mean_cas_kts": 246.8
+      },
+      "by_tier": {
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 720,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 50,
+          "arr_pct": 100.0,
+          "cost": 12.34,
+          "iv_per_ac": 5.95,
+          "sched_iv_per_ac": 2.2,
+          "mean_flight_min": 25.17,
+          "makespan_min": 38.26,
+          "throughput_per_min": 2.105,
+          "mean_cas_kts": 237.6
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 450,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 12,
+          "arr_pct": 100.0,
+          "cost": 8.41,
+          "iv_per_ac": 3.64,
+          "sched_iv_per_ac": 1.32,
+          "mean_flight_min": 24.76,
+          "makespan_min": 38.59,
+          "throughput_per_min": 1.305,
+          "mean_cas_kts": 238.5
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 432,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 91,
+          "arr_pct": 100.0,
+          "cost": 15.37,
+          "iv_per_ac": 7.47,
+          "sched_iv_per_ac": 3.35,
+          "mean_flight_min": 17.63,
+          "makespan_min": 25.32,
+          "throughput_per_min": 1.425,
+          "mean_cas_kts": 248.8
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 288,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 21,
+          "arr_pct": 100.0,
+          "cost": 11.04,
+          "iv_per_ac": 4.7,
+          "sched_iv_per_ac": 1.88,
+          "mean_flight_min": 16.18,
+          "makespan_min": 21.01,
+          "throughput_per_min": 1.145,
+          "mean_cas_kts": 278.3
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 16,
+          "arr_pct": 100.0,
+          "cost": 11.06,
+          "iv_per_ac": 3.9,
+          "sched_iv_per_ac": 1.7,
+          "mean_flight_min": 18.86,
+          "makespan_min": 22.07,
+          "throughput_per_min": 0.546,
+          "mean_cas_kts": 248.9
+        }
+      }
+    },
+    "ours_fast_v10_s85": {
+      "summary": {
+        "aircraft": 2106,
+        "arrivals": 2106,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 0,
+        "pf": 164,
+        "arr_pct": 100.0,
+        "cost": 27.89,
+        "iv_per_ac": 34.42,
+        "sched_iv_per_ac": 9.08,
+        "mean_flight_min": 18.38,
+        "makespan_min": 23.73,
+        "throughput_per_min": 1.37,
+        "mean_cas_kts": 290.8
+      },
+      "by_tier": {
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 432,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 39,
+          "arr_pct": 100.0,
+          "cost": 31.14,
+          "iv_per_ac": 31.77,
+          "sched_iv_per_ac": 8.34,
+          "mean_flight_min": 15.14,
+          "makespan_min": 22.68,
+          "throughput_per_min": 1.59,
+          "mean_cas_kts": 291.7
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 288,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 28,
+          "arr_pct": 100.0,
+          "cost": 20.98,
+          "iv_per_ac": 30.24,
+          "sched_iv_per_ac": 11.11,
+          "mean_flight_min": 15.21,
+          "makespan_min": 20.09,
+          "throughput_per_min": 1.196,
+          "mean_cas_kts": 296.8
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 13,
+          "arr_pct": 100.0,
+          "cost": 28.23,
+          "iv_per_ac": 27.06,
+          "sched_iv_per_ac": 6.0,
+          "mean_flight_min": 16.42,
+          "makespan_min": 19.48,
+          "throughput_per_min": 0.619,
+          "mean_cas_kts": 287.9
+        },
+        "rand_80ac_mixed": {
+          "aircraft": 720,
+          "arrivals": 720,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 73,
+          "arr_pct": 100.0,
+          "cost": 30.97,
+          "iv_per_ac": 38.91,
+          "sched_iv_per_ac": 9.39,
+          "mean_flight_min": 20.82,
+          "makespan_min": 31.83,
+          "throughput_per_min": 2.526,
+          "mean_cas_kts": 289.4
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 450,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 11,
+          "arr_pct": 100.0,
+          "cost": 24.08,
+          "iv_per_ac": 36.0,
+          "sched_iv_per_ac": 9.45,
+          "mean_flight_min": 20.52,
+          "makespan_min": 30.39,
+          "throughput_per_min": 1.653,
+          "mean_cas_kts": 289.7
+        }
+      }
+    }
+  },
+  "v10_before_after_raw_954ac": {
+    "eco_v61a_raw": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 881,
+        "collisions": 70,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 0,
+        "arr_pct": 92.35,
+        "colfree_pct": 92.66,
+        "cost": 19.51,
+        "mean_deg": 1.9,
+        "mean_dec_ms": 21.48,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 423,
+          "collisions": 26,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 94.0,
+          "colfree_pct": 94.22,
+          "cost": 10.47,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 23.1,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 256,
+          "collisions": 30,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 88.89,
+          "colfree_pct": 89.58,
+          "cost": 26.83,
+          "mean_deg": 2.29,
+          "mean_dec_ms": 21.09,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 202,
+          "collisions": 14,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 93.52,
+          "colfree_pct": 93.52,
+          "cost": 19.15,
+          "mean_deg": 1.92,
+          "mean_dec_ms": 20.92,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "fast_v10_raw": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 865,
+        "collisions": 86,
+        "exits": 1,
+        "unresolved": 2,
+        "pf": 0,
+        "arr_pct": 90.67,
+        "cost": 50.65,
+        "iv_per_ac": 0.0,
+        "sched_iv_per_ac": 0.0,
+        "mean_flight_min": 16.87,
+        "makespan_min": 22.52,
+        "throughput_per_min": 0.932,
+        "mean_cas_kts": 293.8
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 412,
+          "collisions": 38,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 91.56,
+          "cost": 42.72,
+          "iv_per_ac": 0.0,
+          "sched_iv_per_ac": 0.0,
+          "mean_flight_min": 19.07,
+          "makespan_min": 29.96,
+          "throughput_per_min": 1.538,
+          "mean_cas_kts": 292.9
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 253,
+          "collisions": 32,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 87.85,
+          "cost": 59.79,
+          "iv_per_ac": 0.0,
+          "sched_iv_per_ac": 0.0,
+          "mean_flight_min": 14.37,
+          "makespan_min": 21.7,
+          "throughput_per_min": 1.012,
+          "mean_cas_kts": 297.7
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 200,
+          "collisions": 16,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 92.59,
+          "cost": 54.97,
+          "iv_per_ac": 0.0,
+          "sched_iv_per_ac": 0.0,
+          "mean_flight_min": 15.6,
+          "makespan_min": 19.34,
+          "throughput_per_min": 0.576,
+          "mean_cas_kts": 290.3
+        }
+      }
+    }
+  },
+  "suite2_shield_ablation_1170ac": {
+    "a0_raw": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1084,
+        "collisions": 80,
+        "exits": 0,
+        "unresolved": 6,
+        "pf": 0,
+        "arr_pct": 92.65,
+        "colfree_pct": 93.16,
+        "cost": 33.13,
+        "mean_deg": 2.27,
+        "mean_dec_ms": 20.87,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 432,
+          "collisions": 16,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 96.0,
+          "colfree_pct": 96.44,
+          "cost": 15.82,
+          "mean_deg": 1.24,
+          "mean_dec_ms": 20.1,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 269,
+          "collisions": 18,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 93.4,
+          "colfree_pct": 93.75,
+          "cost": 35.98,
+          "mean_deg": 2.34,
+          "mean_dec_ms": 20.02,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 383,
+          "collisions": 46,
+          "exits": 0,
+          "unresolved": 3,
+          "pf": 0,
+          "arr_pct": 88.66,
+          "colfree_pct": 89.35,
+          "cost": 43.25,
+          "mean_deg": 2.96,
+          "mean_dec_ms": 22.31,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "a1_frozen": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1150,
+        "collisions": 4,
+        "exits": 4,
+        "unresolved": 12,
+        "pf": 91,
+        "arr_pct": 98.29,
+        "colfree_pct": 99.66,
+        "cost": 35.31,
+        "mean_deg": 2.31,
+        "mean_dec_ms": 41.52,
+        "comm_kbps_per_ac": 0.0117
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 8,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 14.85,
+          "mean_deg": 1.33,
+          "mean_dec_ms": 43.71,
+          "comm_kbps_per_ac": 0.0067
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 419,
+          "collisions": 4,
+          "exits": 2,
+          "unresolved": 7,
+          "pf": 57,
+          "arr_pct": 96.99,
+          "colfree_pct": 99.07,
+          "cost": 49.22,
+          "mean_deg": 3.07,
+          "mean_dec_ms": 41.49,
+          "comm_kbps_per_ac": 0.0144
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 283,
+          "collisions": 0,
+          "exits": 2,
+          "unresolved": 3,
+          "pf": 26,
+          "arr_pct": 98.26,
+          "colfree_pct": 100.0,
+          "cost": 36.74,
+          "mean_deg": 2.28,
+          "mean_dec_ms": 39.9,
+          "comm_kbps_per_ac": 0.0129
+        }
+      }
+    },
+    "a2_s62": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1150,
+        "collisions": 4,
+        "exits": 4,
+        "unresolved": 12,
+        "pf": 93,
+        "arr_pct": 98.29,
+        "colfree_pct": 99.66,
+        "cost": 35.34,
+        "mean_deg": 2.31,
+        "mean_dec_ms": 41.71,
+        "comm_kbps_per_ac": 0.0117
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 14.92,
+          "mean_deg": 1.32,
+          "mean_dec_ms": 43.35,
+          "comm_kbps_per_ac": 0.0066
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 419,
+          "collisions": 4,
+          "exits": 2,
+          "unresolved": 7,
+          "pf": 57,
+          "arr_pct": 96.99,
+          "colfree_pct": 99.07,
+          "cost": 49.22,
+          "mean_deg": 3.07,
+          "mean_dec_ms": 41.62,
+          "comm_kbps_per_ac": 0.0144
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 283,
+          "collisions": 0,
+          "exits": 2,
+          "unresolved": 3,
+          "pf": 25,
+          "arr_pct": 98.26,
+          "colfree_pct": 100.0,
+          "cost": 36.77,
+          "mean_deg": 2.29,
+          "mean_dec_ms": 40.58,
+          "comm_kbps_per_ac": 0.0129
+        }
+      }
+    },
+    "a3_s8_nowall": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1154,
+        "collisions": 0,
+        "exits": 5,
+        "unresolved": 11,
+        "pf": 85,
+        "arr_pct": 98.63,
+        "colfree_pct": 100.0,
+        "cost": 27.49,
+        "mean_deg": 2.23,
+        "mean_dec_ms": 48.16,
+        "comm_kbps_per_ac": 0.0117
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 10,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.71,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 49.85,
+          "comm_kbps_per_ac": 0.0068
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 424,
+          "collisions": 0,
+          "exits": 2,
+          "unresolved": 6,
+          "pf": 66,
+          "arr_pct": 98.15,
+          "colfree_pct": 100.0,
+          "cost": 35.89,
+          "mean_deg": 2.88,
+          "mean_dec_ms": 48.25,
+          "comm_kbps_per_ac": 0.014
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 282,
+          "collisions": 0,
+          "exits": 3,
+          "unresolved": 3,
+          "pf": 9,
+          "arr_pct": 97.92,
+          "colfree_pct": 100.0,
+          "cost": 30.17,
+          "mean_deg": 2.24,
+          "mean_dec_ms": 46.81,
+          "comm_kbps_per_ac": 0.0131
+        }
+      }
+    },
+    "a4_coldstart_s85": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1165,
+        "collisions": 2,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 78,
+        "arr_pct": 99.57,
+        "colfree_pct": 99.83,
+        "cost": 20.53,
+        "mean_deg": 2.23,
+        "mean_dec_ms": 48.86,
+        "comm_kbps_per_ac": 0.0123
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 4,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.89,
+          "mean_deg": 1.34,
+          "mean_dec_ms": 50.31,
+          "comm_kbps_per_ac": 0.0067
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 431,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 57,
+          "arr_pct": 99.77,
+          "colfree_pct": 100.0,
+          "cost": 26.96,
+          "mean_deg": 2.89,
+          "mean_dec_ms": 50.04,
+          "comm_kbps_per_ac": 0.0154
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 2,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 17,
+          "arr_pct": 99.31,
+          "colfree_pct": 99.31,
+          "cost": 19.83,
+          "mean_deg": 2.24,
+          "mean_dec_ms": 46.6,
+          "comm_kbps_per_ac": 0.0135
+        }
+      }
+    },
+    "a5_full_s85": {
+      "summary": {
+        "aircraft": 1170,
+        "arrivals": 1163,
+        "collisions": 0,
+        "exits": 1,
+        "unresolved": 6,
+        "pf": 88,
+        "arr_pct": 99.4,
+        "colfree_pct": 100.0,
+        "cost": 30.75,
+        "mean_deg": 2.25,
+        "mean_dec_ms": 49.2,
+        "comm_kbps_per_ac": 0.0123
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 10,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.71,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 49.32,
+          "comm_kbps_per_ac": 0.0068
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 39.02,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 48.08,
+          "comm_kbps_per_ac": 0.0133
+        },
+        "ood_36ac": {
+          "aircraft": 432,
+          "arrivals": 429,
+          "collisions": 0,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 67,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 36.01,
+          "mean_deg": 2.91,
+          "mean_dec_ms": 50.22,
+          "comm_kbps_per_ac": 0.0155
+        }
+      }
+    }
+  },
+  "suite3_policy_ablation_954ac": {
+    "v61a_no_upstream": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 881,
+        "collisions": 70,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 0,
+        "arr_pct": 92.35,
+        "colfree_pct": 92.66,
+        "cost": 19.51,
+        "mean_deg": 1.9,
+        "mean_dec_ms": 21.48,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 423,
+          "collisions": 26,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 94.0,
+          "colfree_pct": 94.22,
+          "cost": 10.47,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 23.1,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 256,
+          "collisions": 30,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 88.89,
+          "colfree_pct": 89.58,
+          "cost": 26.83,
+          "mean_deg": 2.29,
+          "mean_dec_ms": 21.09,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 202,
+          "collisions": 14,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 93.52,
+          "colfree_pct": 93.52,
+          "cost": 19.15,
+          "mean_deg": 1.92,
+          "mean_dec_ms": 20.92,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "v70_full_axis_coupled": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 859,
+        "collisions": 90,
+        "exits": 1,
+        "unresolved": 4,
+        "pf": 0,
+        "arr_pct": 90.04,
+        "colfree_pct": 90.57,
+        "cost": 31.98,
+        "mean_deg": 1.88,
+        "mean_dec_ms": 20.72,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 415,
+          "collisions": 32,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 92.22,
+          "colfree_pct": 92.89,
+          "cost": 22.04,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 20.59,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 256,
+          "collisions": 30,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 88.89,
+          "colfree_pct": 89.58,
+          "cost": 42.39,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 20.68,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 188,
+          "collisions": 28,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 87.04,
+          "colfree_pct": 87.04,
+          "cost": 30.01,
+          "mean_deg": 1.91,
+          "mean_dec_ms": 20.81,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "v80_no_mirror": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 883,
+        "collisions": 64,
+        "exits": 2,
+        "unresolved": 5,
+        "pf": 0,
+        "arr_pct": 92.56,
+        "colfree_pct": 93.29,
+        "cost": 198.24,
+        "mean_deg": 1.85,
+        "mean_dec_ms": 11.14,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 260,
+          "collisions": 22,
+          "exits": 2,
+          "unresolved": 4,
+          "pf": 0,
+          "arr_pct": 90.28,
+          "colfree_pct": 92.36,
+          "cost": 201.98,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 11.02,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 427,
+          "collisions": 22,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 94.89,
+          "colfree_pct": 95.11,
+          "cost": 189.51,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 11.21,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 196,
+          "collisions": 20,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 90.74,
+          "colfree_pct": 90.74,
+          "cost": 200.11,
+          "mean_deg": 1.85,
+          "mean_dec_ms": 11.18,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "v80_decoupled_mirror": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 907,
+        "collisions": 42,
+        "exits": 1,
+        "unresolved": 4,
+        "pf": 0,
+        "arr_pct": 95.07,
+        "colfree_pct": 95.6,
+        "cost": 33.46,
+        "mean_deg": 1.88,
+        "mean_dec_ms": 20.36,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 265,
+          "collisions": 20,
+          "exits": 1,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 92.01,
+          "colfree_pct": 93.06,
+          "cost": 41.12,
+          "mean_deg": 2.29,
+          "mean_dec_ms": 20.31,
+          "comm_kbps_per_ac": 0.0
+        },
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 438,
+          "collisions": 10,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 97.33,
+          "colfree_pct": 97.78,
+          "cost": 23.91,
+          "mean_deg": 1.31,
+          "mean_dec_ms": 20.52,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 204,
+          "collisions": 12,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 94.44,
+          "colfree_pct": 94.44,
+          "cost": 33.12,
+          "mean_deg": 1.89,
+          "mean_dec_ms": 20.31,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    },
+    "v9_soup_decoupled_mirror": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 911,
+        "collisions": 40,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 0,
+        "arr_pct": 95.49,
+        "colfree_pct": 95.81,
+        "cost": 28.02,
+        "mean_deg": 1.9,
+        "mean_dec_ms": 20.14,
+        "comm_kbps_per_ac": 0.0
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 432,
+          "collisions": 16,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 0,
+          "arr_pct": 96.0,
+          "colfree_pct": 96.44,
+          "cost": 15.82,
+          "mean_deg": 1.24,
+          "mean_dec_ms": 20.1,
+          "comm_kbps_per_ac": 0.0
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 269,
+          "collisions": 18,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 0,
+          "arr_pct": 93.4,
+          "colfree_pct": 93.75,
+          "cost": 35.98,
+          "mean_deg": 2.34,
+          "mean_dec_ms": 20.02,
+          "comm_kbps_per_ac": 0.0
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 210,
+          "collisions": 6,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 0,
+          "arr_pct": 97.22,
+          "colfree_pct": 97.22,
+          "cost": 28.81,
+          "mean_deg": 1.94,
+          "mean_dec_ms": 20.24,
+          "comm_kbps_per_ac": 0.0
+        }
+      }
+    }
+  },
+  "suite4a_comm_loss_738ac": {
+    "0pct_12s": {
+      "summary": {
+        "aircraft": 738,
+        "arrivals": 734,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 4,
+        "pf": 21,
+        "arr_pct": 99.46,
+        "colfree_pct": 100.0,
+        "cost": 27.74,
+        "mean_deg": 1.87,
+        "mean_dec_ms": 48.61,
+        "comm_kbps_per_ac": 0.0105
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 10,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.71,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 49.32,
+          "comm_kbps_per_ac": 0.0068
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 39.02,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 48.08,
+          "comm_kbps_per_ac": 0.0133
+        }
+      }
+    },
+    "20pct_12s": {
+      "summary": {
+        "aircraft": 738,
+        "arrivals": 736,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 2,
+        "pf": 16,
+        "arr_pct": 99.73,
+        "colfree_pct": 100.0,
+        "cost": 17.46,
+        "mean_deg": 1.85,
+        "mean_dec_ms": 48.64,
+        "comm_kbps_per_ac": 0.0106
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 7,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 13.53,
+          "mean_deg": 1.3,
+          "mean_dec_ms": 50.35,
+          "comm_kbps_per_ac": 0.0065
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 288,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 9,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 20.4,
+          "mean_deg": 2.27,
+          "mean_dec_ms": 47.35,
+          "comm_kbps_per_ac": 0.0137
+        }
+      }
+    },
+    "40pct_24s": {
+      "summary": {
+        "aircraft": 738,
+        "arrivals": 735,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 39,
+        "arr_pct": 99.59,
+        "colfree_pct": 100.0,
+        "cost": 20.21,
+        "mean_deg": 1.78,
+        "mean_dec_ms": 47.36,
+        "comm_kbps_per_ac": 0.005
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.3,
+          "mean_deg": 1.27,
+          "mean_dec_ms": 48.42,
+          "comm_kbps_per_ac": 0.0032
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 287,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 28,
+          "arr_pct": 99.65,
+          "colfree_pct": 100.0,
+          "cost": 26.15,
+          "mean_deg": 2.16,
+          "mean_dec_ms": 46.57,
+          "comm_kbps_per_ac": 0.0063
+        }
+      }
+    },
+    "60pct_24s": {
+      "summary": {
+        "aircraft": 738,
+        "arrivals": 734,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 4,
+        "pf": 36,
+        "arr_pct": 99.46,
+        "colfree_pct": 100.0,
+        "cost": 28.28,
+        "mean_deg": 1.8,
+        "mean_dec_ms": 47.8,
+        "comm_kbps_per_ac": 0.0049
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 7,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 13.16,
+          "mean_deg": 1.29,
+          "mean_dec_ms": 48.75,
+          "comm_kbps_per_ac": 0.0032
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 29,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 39.62,
+          "mean_deg": 2.18,
+          "mean_dec_ms": 47.08,
+          "comm_kbps_per_ac": 0.0062
+        }
+      }
+    }
+  },
+  "suite4b_adsb_noise_954ac": {
+    "clean": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 950,
+        "collisions": 0,
+        "exits": 0,
+        "unresolved": 4,
+        "pf": 30,
+        "arr_pct": 99.58,
+        "colfree_pct": 100.0,
+        "cost": 22.61,
+        "mean_deg": 1.83,
+        "mean_dec_ms": 46.08,
+        "comm_kbps_per_ac": 0.0112
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 10,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 12.71,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 49.32,
+          "comm_kbps_per_ac": 0.0068
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 286,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 11,
+          "arr_pct": 99.31,
+          "colfree_pct": 100.0,
+          "cost": 39.02,
+          "mean_deg": 2.26,
+          "mean_dec_ms": 48.08,
+          "comm_kbps_per_ac": 0.0133
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 216,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 9,
+          "arr_pct": 100.0,
+          "colfree_pct": 100.0,
+          "cost": 16.63,
+          "mean_deg": 1.79,
+          "mean_dec_ms": 43.14,
+          "comm_kbps_per_ac": 0.0119
+        }
+      }
+    },
+    "adsb_100m_1p5mps_25ft": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 947,
+        "collisions": 4,
+        "exits": 0,
+        "unresolved": 3,
+        "pf": 69,
+        "arr_pct": 99.27,
+        "colfree_pct": 99.58,
+        "cost": 33.53,
+        "mean_deg": 1.9,
+        "mean_dec_ms": 47.35,
+        "comm_kbps_per_ac": 0.0115
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 448,
+          "collisions": 0,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 12,
+          "arr_pct": 99.56,
+          "colfree_pct": 100.0,
+          "cost": 24.14,
+          "mean_deg": 1.35,
+          "mean_dec_ms": 50.83,
+          "comm_kbps_per_ac": 0.0067
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 285,
+          "collisions": 2,
+          "exits": 0,
+          "unresolved": 1,
+          "pf": 32,
+          "arr_pct": 98.96,
+          "colfree_pct": 99.31,
+          "cost": 40.0,
+          "mean_deg": 2.32,
+          "mean_dec_ms": 48.43,
+          "comm_kbps_per_ac": 0.0137
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 214,
+          "collisions": 2,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 25,
+          "arr_pct": 99.07,
+          "colfree_pct": 99.07,
+          "cost": 33.91,
+          "mean_deg": 1.89,
+          "mean_dec_ms": 44.9,
+          "comm_kbps_per_ac": 0.0125
+        }
+      }
+    },
+    "adsb_250m_3mps_50ft": {
+      "summary": {
+        "aircraft": 954,
+        "arrivals": 902,
+        "collisions": 50,
+        "exits": 0,
+        "unresolved": 2,
+        "pf": 221,
+        "arr_pct": 94.55,
+        "colfree_pct": 94.76,
+        "cost": 49.3,
+        "mean_deg": 1.84,
+        "mean_dec_ms": 47.52,
+        "comm_kbps_per_ac": 0.011
+      },
+      "by_tier": {
+        "rand_50ac_mixed": {
+          "aircraft": 450,
+          "arrivals": 420,
+          "collisions": 28,
+          "exits": 0,
+          "unresolved": 2,
+          "pf": 70,
+          "arr_pct": 93.33,
+          "colfree_pct": 93.78,
+          "cost": 44.08,
+          "mean_deg": 1.21,
+          "mean_dec_ms": 51.63,
+          "comm_kbps_per_ac": 0.0058
+        },
+        "ood_24ac_b744": {
+          "aircraft": 288,
+          "arrivals": 276,
+          "collisions": 12,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 90,
+          "arr_pct": 95.83,
+          "colfree_pct": 95.83,
+          "cost": 50.68,
+          "mean_deg": 2.27,
+          "mean_dec_ms": 47.84,
+          "comm_kbps_per_ac": 0.0134
+        },
+        "dev_12ac": {
+          "aircraft": 216,
+          "arrivals": 206,
+          "collisions": 10,
+          "exits": 0,
+          "unresolved": 0,
+          "pf": 61,
+          "arr_pct": 95.37,
+          "colfree_pct": 95.37,
+          "cost": 51.0,
+          "mean_deg": 1.86,
+          "mean_dec_ms": 45.24,
+          "comm_kbps_per_ac": 0.012
+        }
+      }
+    }
+  },
+  "suite4c_latency_and_bandwidth": [
+    {
+      "aircraft": 12,
+      "avg_deg": 6.83,
+      "comm_kbps_per_agent": 0.0534,
+      "gpu": {
+        "actor_ms": 19.46,
+        "total_ms": 42.72,
+        "total_p95_ms": 48.86,
+        "per_agent_ms": 3.56
+      },
+      "cpu": {
+        "actor_ms": 20.62,
+        "total_ms": 34.91,
+        "total_p95_ms": 36.48,
+        "per_agent_ms": 2.909
+      }
+    },
+    {
+      "aircraft": 24,
+      "avg_deg": 10.58,
+      "comm_kbps_per_agent": 0.0827,
+      "gpu": {
+        "actor_ms": 21.65,
+        "total_ms": 54.89,
+        "total_p95_ms": 59.46,
+        "per_agent_ms": 2.287
+      },
+      "cpu": {
+        "actor_ms": 49.26,
+        "total_ms": 84.73,
+        "total_p95_ms": 89.68,
+        "per_agent_ms": 3.53
+      }
+    },
+    {
+      "aircraft": 36,
+      "avg_deg": 11.17,
+      "comm_kbps_per_agent": 0.0872,
+      "gpu": {
+        "actor_ms": 21.53,
+        "total_ms": 63.49,
+        "total_p95_ms": 69.77,
+        "per_agent_ms": 1.764
+      },
+      "cpu": {
+        "actor_ms": 85.46,
+        "total_ms": 186.07,
+        "total_p95_ms": 191.36,
+        "per_agent_ms": 5.169
+      }
+    },
+    {
+      "aircraft": 50,
+      "avg_deg": 15.96,
+      "comm_kbps_per_agent": 0.1247,
+      "gpu": {
+        "actor_ms": 21.34,
+        "total_ms": 66.07,
+        "total_p95_ms": 70.74,
+        "per_agent_ms": 1.321
+      },
+      "cpu": {
+        "actor_ms": 147.24,
+        "total_ms": 328.83,
+        "total_p95_ms": 338.93,
+        "per_agent_ms": 6.577
+      }
+    },
+    {
+      "aircraft": 64,
+      "avg_deg": 20.97,
+      "comm_kbps_per_agent": 0.1638,
+      "gpu": {
+        "actor_ms": 21.37,
+        "total_ms": 79.24,
+        "total_p95_ms": 84.44,
+        "per_agent_ms": 1.238
+      },
+      "cpu": {
+        "actor_ms": 237.03,
+        "total_ms": 652.17,
+        "total_p95_ms": 663.02,
+        "per_agent_ms": 10.19
+      }
+    },
+    {
+      "aircraft": 80,
+      "avg_deg": 25.85,
+      "comm_kbps_per_agent": 0.202,
+      "gpu": {
+        "actor_ms": 19.7,
+        "total_ms": 80.68,
+        "total_p95_ms": 91.74,
+        "per_agent_ms": 1.008
+      },
+      "cpu": {
+        "actor_ms": 382.25,
+        "total_ms": 970.31,
+        "total_p95_ms": 1019.57,
+        "per_agent_ms": 12.129
+      }
+    }
+  ]
+}

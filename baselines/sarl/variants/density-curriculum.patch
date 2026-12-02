@@ -1,0 +1,81 @@
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -130,6 +130,8 @@
+     np, torch, device, device_name = configure_backend(args.device, args.seed)
+     evaluation = args.mode in ("infer", "evaluate")
+     central = args.mode == "train-paper-ctde" or args.inference_profile == "paper-ctde"
++    density_curriculum = ({"min_success_rate": 0.9, "completed_episodes": 5, "spawn_interval_steps": 10}
++                          if args.mode == "train-paper-ctde" else None)
+     aligned = central or args.mode == "train-paper-aligned" or args.inference_profile == "paper-aligned"
+     paper_params = aligned or args.mode == "train-paper-params" or args.inference_profile == "paper-params"
+     sparse_controls = aligned or args.sparse_controls
+@@ -179,6 +181,26 @@
+                 self.recover_kss_route = args.recover_kss_route
+ 
+     class Controller(controller_base):
++        def reset(self):
++            if density_curriculum and self.spawn_choices != [density_curriculum["spawn_interval_steps"]]:
++                window = density_curriculum["completed_episodes"]
++                totals = self.global_stats["total_aircraft"][-window:]
++                arrivals = self.global_stats["success_count"][-window:]
++                if (
++                    len(totals) == window
++                    and all(total == self.curr_total for total in totals)
++                    and sum(arrivals) / sum(totals) >= density_curriculum["min_success_rate"]
++                ):
++                    self.spawn_choices = [density_curriculum["spawn_interval_steps"]]
++                    transition = {
++                        "first_dense_episode": self.episode_count + 1,
++                        "window_aircraft": totals,
++                        "window_arrivals": arrivals,
++                        "spawn_choices": self.spawn_choices,
++                    }
++                    Path("density_transition.json").write_text(json.dumps(transition, indent=2) + "\n")
++            return super().reset()
++
+         def step(self):
+             if aligned and not evaluation:
+                 # Use a linear anneal across the declared 50k paper episodes.
+@@ -325,6 +347,7 @@
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
+         "target_router": "gumbel",
++        "density_curriculum": density_curriculum,
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "target_router", "upstream_commit")
++            "critic_action_fusion", "target_router", "density_curriculum", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -28,6 +28,7 @@
+         "identity": {name: provenance[name] for name in IDENTITY},
+         "next_episode": controller.episode_count,
+         "route_timers": controller.route_timers,
++        "spawn_choices": list(controller.spawn_choices),
+         "stats": controller.global_stats,
+         "models": {name: getattr(agent, name).state_dict() for name in NETWORKS},
+         "optimizers": {name: getattr(agent, name).state_dict() for name in OPTIMIZERS},
+@@ -64,6 +65,7 @@
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
+     state["identity"].setdefault("target_router", "deterministic")
++    state["identity"].setdefault("density_curriculum", None)
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")
+@@ -77,6 +79,7 @@
+         getattr(agent, name).load_state_dict(state["optimizers"][name])
+     controller.episode_count = state["next_episode"]
+     controller.route_timers = state["route_timers"]
++    controller.spawn_choices = state["spawn_choices"]
+     controller.global_stats = state["stats"]
+     controller.replay_buffer.buffer = state["replay"]
+     random.setstate(state["rng"]["python"])

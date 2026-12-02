@@ -1,0 +1,62 @@
+--- a/scripts/paper_ctde.py
++++ b/scripts/paper_ctde.py
+@@ -41,6 +41,7 @@
+ class PendingActions:
+     ids: tuple[str, ...]
+     observation: Observation
++    raw: np.ndarray
+     executed: np.ndarray
+     shielded: np.ndarray
+     modes: np.ndarray
+@@ -315,10 +316,12 @@
+         for acid, state in states.items():
+             if acid in previous:
+                 i = previous[acid]
+-                action, shield, mode = last.executed[i], last.shielded[i], last.modes[i]
++                raw_action, shield, mode = last.raw[i], last.shielded[i], last.modes[i]
+             else:
+-                action, shield, mode = np.zeros(3), False, 0
+-            reward, done, outcome = self._compute_reward_phase2(acid, action, state, shield, mode)
++                raw_action, shield, mode = np.zeros(3), False, 0
++            reward, done, outcome = self._compute_reward_phase2(
++                acid, raw_action, state, shield, mode
++            )
+             if state["collision_flag"] and outcome != "COLLISION":
+                 if outcome == "GOAL":
+                     self.win_count -= 1
+@@ -383,6 +386,6 @@
+         self.executed_cost_by_axis += np.abs(executed).sum(axis=0)
+         self.modes += np.bincount(modes, minlength=4)
+         self.shield_count += int(shielded.sum())
+-        self.pending = PendingActions(ids, following, executed, shielded, modes)
++        self.pending = PendingActions(ids, following, raw, executed, shielded, modes)
+         if self.step_count % 100 == 0:
+             self._print_status()
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -323,5 +323,6 @@
+         "reward_weights": controller.cfg.reward_weights,
+         "reward_params": controller.cfg.reward_params,
++        "stability_action": "raw",
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -11,7 +11,7 @@
+ NETWORKS = ("actor", "critic", "target_actor", "target_critic")
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+-            "recover_kss_route", "policy_route_recovery", "upstream_commit")
++            "recover_kss_route", "policy_route_recovery", "stability_action", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -60,6 +60,7 @@
+     state["identity"].setdefault("sim_dt_seconds", 0.05)
+     state["identity"].setdefault("recover_kss_route", False)
+     state["identity"].setdefault("policy_route_recovery", False)
++    state["identity"].setdefault("stability_action", "executed")
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

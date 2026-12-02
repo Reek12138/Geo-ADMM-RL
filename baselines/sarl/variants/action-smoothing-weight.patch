@@ -1,0 +1,37 @@
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -175,6 +175,7 @@
+                 self.batch_size = 256
+                 self.reward_weights.update(collision=-50.0, shield_intervention=-10.0)
+             if central:
++                self.reward_weights["action_smooth"] = -2.0
+                 self.num_intruders = self.curriculum[0][1] - 1
+                 self.recover_kss_route = args.recover_kss_route
+ 
+@@ -324,6 +325,7 @@
+         "reward_params": controller.cfg.reward_params,
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
++        "action_smooth_weight": controller.cfg.reward_weights["action_smooth"],
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "upstream_commit")
++            "critic_action_fusion", "action_smooth_weight", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -63,6 +63,7 @@
+     state["identity"].setdefault("policy_route_recovery", False)
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
++    state["identity"].setdefault("action_smooth_weight", -0.5)
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

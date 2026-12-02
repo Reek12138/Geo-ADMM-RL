@@ -505,7 +505,7 @@ def _collision_target(collision, bootstrap, first_probability, second_probabilit
 
 
 def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_track=0.0, lnav_heading_penalty=0.0,
-                     lnav_heading_max_overlap_degree=0, conflict_maneuver=None):
+                     lnav_heading_max_overlap_degree=0, conflict_maneuver=None, exclude_hold=None):
     node, _, adjacency, active = graph
     heading_error = torch.atan2(node[..., 5], node[..., 6])
     want_heading = (node[..., 8] < 0.5) & (heading_error.abs() > radians(0.25))
@@ -516,6 +516,8 @@ def _navigation_loss(policy, graph, physical, safe_weight, *, safe_min_cross_tra
     tracking = F.smooth_l1_loss(policy.heading, target, reduction="none")
     turn = clear & want_heading
     hold = clear & ~want_heading
+    if exclude_hold is not None:
+        hold = hold & ~exclude_hold
     loss = 0.5 * (_active_mean(route, turn) + _active_mean(route, hold)) + _active_mean(tracking, turn)
     if safe_weight:
         linked_turn = active & ~clear & want_heading
@@ -650,15 +652,40 @@ def _routing_divergence(policy, reference):
                     reduction="none").sum(dim=-1)
 
 
-def _anchor_loss(policy, reference, graph, airspaces=None, *, include_off_route=False):
+def _anchor_loss(policy, reference, graph, airspaces=None, *, include_off_route=False, exclude_mask=None):
     preserve = _anchored_aircraft(graph, include_off_route=include_off_route)
     if airspaces is not None:
         preserve = preserve & airspaces.unsqueeze(-1)
+    if exclude_mask is not None:
+        preserve = preserve & ~exclude_mask
     divergence = _routing_divergence(policy, reference)
     original = torch.stack((reference.speed[..., 0], reference.altitude, reference.heading), dim=-1)
     prediction = torch.stack((policy.speed[..., 0], policy.altitude, policy.heading), dim=-1)
     action_error = ((prediction - original).square() * reference.mode[..., 1:]).sum(dim=-1)
     return _active_mean(divergence + action_error, preserve)
+
+
+def _cruise_clear_masks(graph, teacher_mask=None, target_speed_norm=0.925):
+    """Strictly mirror-even masks for conflict-free free-flow acceleration vs cruise HOLD."""
+    node, edge, adj, active = graph
+    on_route = active & (node[..., 8] > 0.5) & (node[..., CROSS_TRACK_NODE_FEATURE].abs() < 0.35)
+    rel_cur = edge[..., 2]
+    rel_tgt = edge[..., 13] + node[..., 4].unsqueeze(-1)
+    lo_z = torch.minimum(rel_cur, rel_tgt)
+    hi_z = torch.maximum(rel_cur, rel_tgt)
+    v_overlap = (lo_z <= 1.15) & (hi_z >= -1.15)
+    ahead_slower = (edge[..., 0] > 0.0) & (edge[..., 1].abs() < 0.25) & (edge[..., 3] < -0.05)
+    threat_pair = (
+        adj & active.unsqueeze(-2) & v_overlap
+        & ((edge[..., 8] < 0.08) | (edge[..., 6] < 0.35) | ahead_slower)
+    )
+    has_threat = threat_pair.any(dim=-1)
+    clear = on_route & ~has_threat
+    if teacher_mask is not None:
+        clear = clear & ~teacher_mask
+    need_speedup = clear & (node[..., 0] < float(target_speed_norm))
+    at_cruise = clear & (node[..., 0] >= float(target_speed_norm))
+    return need_speedup, at_cruise
 
 
 _OPTIONAL_ACTOR_KEY_MARKERS = (
@@ -725,7 +752,8 @@ class TD3:
                  critic_short_scale_weight=0.0, maneuver_lr_scale=1.0, raw_collision_critic=False,
                  corridor_barrier_weight=0.0, safe_hold_weight=0.0,
                  upstream_congestion_weight=0.0, upstream_hub_threshold=2.2,
-                 upstream_speed_alt_only=False):
+                 upstream_speed_alt_only=False,
+                 cruise_efficiency_weight=0.0, cruise_target_speed=0.925):
         self.actor = Actor(width=width, equivariant_actor=equivariant_actor,
                            **(actor_architecture or {})).to(device)
         if actor_state is not None:
@@ -828,6 +856,8 @@ class TD3:
         self.upstream_congestion_weight = float(upstream_congestion_weight)
         self.upstream_hub_threshold = float(upstream_hub_threshold)
         self.upstream_speed_alt_only = bool(upstream_speed_alt_only)
+        self.cruise_efficiency_weight = float(cruise_efficiency_weight)
+        self.cruise_target_speed = float(cruise_target_speed)
 
     def collision_state(self):
         return {"heads": self.collision_heads.state_dict(), "target_heads": self.target_collision_heads.state_dict(),
@@ -1050,6 +1080,12 @@ class TD3:
                     self.saturated_projection_scale < 1.0 or self.saturated_mode_floor_weight > 0.0
                 ):
                     saturated = active & (converging_neighbor_degree(batch.graph) > self.lnav_heading_max_overlap_degree)
+                cruise_speedup = None
+                cruise_at_target = None
+                if self.cruise_efficiency_weight > 0.0:
+                    cruise_speedup, cruise_at_target = _cruise_clear_masks(
+                        batch.graph, batch.teacher_mask, self.cruise_target_speed,
+                    )
                 if self.navigation_weight:
                     conflict_maneuver = batch.teacher_mask & (batch.teacher[..., :2].abs().amax(dim=-1) > 0.01)
                     navigation = _navigation_loss(
@@ -1058,6 +1094,7 @@ class TD3:
                         lnav_heading_penalty=self.lnav_heading_penalty,
                         lnav_heading_max_overlap_degree=self.lnav_heading_max_overlap_degree,
                         conflict_maneuver=conflict_maneuver,
+                        exclude_hold=cruise_speedup,
                     )
                     actor_loss = actor_loss + self.navigation_weight * navigation
                 if self.corridor_barrier_weight > 0.0:
@@ -1071,12 +1108,21 @@ class TD3:
                     b1 = (F.softplus((pred_ct1.abs() - 0.74) * 12.0) / 12.0).square()
                     b3 = (F.softplus((pred_ct3.abs() - 0.84) * 12.0) / 12.0).square()
                     actor_loss = actor_loss + self.corridor_barrier_weight * _active_mean(b1 + 0.5 * b3, active)
-                if self.safe_hold_weight > 0.0:
-                    node_s = batch.graph[0]
-                    safe_idle = (
-                        active & ~batch.graph[2].any(dim=-1) & (node_s[..., 8] > 0.5)
-                        & (node_s[..., CROSS_TRACK_NODE_FEATURE].abs() < 0.35)
+                if self.cruise_efficiency_weight > 0.0 and cruise_speedup is not None and cruise_speedup.any():
+                    spd_ce = -F.log_softmax(policy.logits, dim=-1)[..., 1]
+                    spd_mag = (policy.speed[..., 0] - 1.0).square()
+                    actor_loss = actor_loss + self.cruise_efficiency_weight * _active_mean(
+                        spd_ce + 0.5 * spd_mag, cruise_speedup,
                     )
+                if self.safe_hold_weight > 0.0:
+                    if cruise_at_target is not None:
+                        safe_idle = cruise_at_target
+                    else:
+                        node_s = batch.graph[0]
+                        safe_idle = (
+                            active & ~batch.graph[2].any(dim=-1) & (node_s[..., 8] > 0.5)
+                            & (node_s[..., CROSS_TRACK_NODE_FEATURE].abs() < 0.35)
+                        )
                     if safe_idle.any():
                         hold_ce = -F.log_softmax(policy.logits, dim=-1)[..., 0]
                         actor_loss = actor_loss + self.safe_hold_weight * _active_mean(hold_ce, safe_idle)
@@ -1125,6 +1171,8 @@ class TD3:
                     if self.anchor_categories is not None:
                         anchor_airspaces = (batch.category.unsqueeze(-1) == self.anchor_categories).any(dim=-1)
                     anchor_kwargs = {"include_off_route": True} if self.anchor_all_active else {}
+                    if cruise_speedup is not None:
+                        anchor_kwargs["exclude_mask"] = cruise_speedup
                     actor_loss = actor_loss + anchor_weight * _anchor_loss(
                         policy, reference, batch.graph, anchor_airspaces, **anchor_kwargs,
                     )

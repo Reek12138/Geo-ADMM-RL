@@ -1,0 +1,47 @@
+--- a/scripts/paper_ctde.py
++++ b/scripts/paper_ctde.py
+@@ -228,13 +228,10 @@
+         return True
+ 
+     def _resume_shielded_route(self, acid, original, executed, level, neighbors):
+-        if original[2] != 0:
+-            self.rejoin_after_shield.discard(acid)
+-            return
+         idx = bs.traf.id2idx(acid)
+-        if level and executed[2] != 0 and bs.traf.swlnav[idx]:
++        if executed[2] != 0 and bs.traf.swlnav[idx]:
+             self.rejoin_after_shield.add(acid)
+-        if level or acid not in self.rejoin_after_shield:
++        if level or original[2] != 0 or acid not in self.rejoin_after_shield:
+             return
+         if self._can_rejoin_route(acid, neighbors):
+             command = f"LNAV {acid} ON"
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -300,6 +300,7 @@
+         "sparse_controls": sparse_controls,
+         "kss_enabled": not args.without_kss,
+         "recover_kss_route": args.recover_kss_route,
++        "policy_route_recovery": args.recover_kss_route,
+         "case": args.case,
+         "seed": args.seed,
+         "resumed_from": str(args.resume_from) if args.resume_from else None,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -11,7 +11,7 @@
+ NETWORKS = ("actor", "critic", "target_actor", "target_critic")
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+-            "recover_kss_route", "upstream_commit")
++            "recover_kss_route", "policy_route_recovery", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -59,6 +59,7 @@
+         raise ValueError("Unsupported SARL training state version")
+     state["identity"].setdefault("sim_dt_seconds", 0.05)
+     state["identity"].setdefault("recover_kss_route", False)
++    state["identity"].setdefault("policy_route_recovery", False)
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

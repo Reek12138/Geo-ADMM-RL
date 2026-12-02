@@ -1,0 +1,76 @@
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -1,6 +1,7 @@
+ """Run the public SARL controller in an isolated, bounded BlueSky session."""
+ 
+ import argparse
++from hashlib import sha256
+ import importlib
+ import importlib.metadata
+ import json
+@@ -128,6 +129,16 @@
+     output = args.output.resolve()
+     scenario = prepare_simulation(output, args.case, args.sim_dt)
+     np, torch, device, device_name = configure_backend(args.device, args.seed)
++    route_override_sha256 = None
++    effective_routes = Path(f"./routes/case_study_init_{args.case}.npy")
++    if args.route_file:
++        payload = args.route_file.read_bytes()
++        effective_routes = Path("route_override.npy")
++        effective_routes.write_bytes(payload)
++        routes = np.load(effective_routes, allow_pickle=False)
++        if routes.ndim != 2 or routes.shape[1] != 5 or not len(routes) or not np.isfinite(routes).all():
++            raise ValueError("Route override must be a nonempty finite N by 5 array")
++        route_override_sha256 = sha256(payload).hexdigest()
+     evaluation = args.mode in ("infer", "evaluate")
+     central = args.mode == "train-paper-ctde" or args.inference_profile == "paper-ctde"
+     aligned = central or args.mode == "train-paper-aligned" or args.inference_profile == "paper-aligned"
+@@ -163,7 +174,7 @@
+             super().__init__()
+             self.device = device
+             self.scn_source = f"./scenario/{scenario}"
+-            self.route_file = f"./routes/case_study_init_{args.case}.npy"
++            self.route_file = str(effective_routes)
+             if evaluation:
+                 self.mode = "eval"
+                 self.scn_log_dir = os.path.join(self.output_path, "eval_scn")
+@@ -303,6 +314,9 @@
+         "recover_kss_route": args.recover_kss_route,
+         "policy_route_recovery": args.recover_kss_route,
+         "case": args.case,
++        "route_file_override": str(args.route_file) if args.route_file else None,
++        "route_file_override_sha256": route_override_sha256,
++        "effective_route_sha256": sha256(effective_routes.read_bytes()).hexdigest(),
+         "seed": args.seed,
+         "resumed_from": str(args.resume_from) if args.resume_from else None,
+         "initialized_actor": str(args.init_actor) if args.init_actor else None,
+@@ -422,7 +436,10 @@
+     parser.add_argument("--resume-from", type=Path)
+     parser.add_argument("--init-actor", type=Path)
+     parser.add_argument("--checkpoint-every", type=int, default=25)
++    parser.add_argument("--route-file", type=Path, help="Override the selected case route NPY")
+     args = parser.parse_args()
++    if args.route_file:
++        args.route_file = args.route_file.resolve(strict=True)
+     if args.steps < 2 or args.episodes < 1 or args.checkpoint_every < 1:
+         parser.error("Require positive episodes and checkpoint cadence, and at least two decision steps")
+     if args.episodes >= 999 and not (
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,7 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "target_router", "upstream_commit")
++            "critic_action_fusion", "target_router", "route_file_override_sha256", "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -64,6 +64,7 @@
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
+     state["identity"].setdefault("target_router", "deterministic")
++    state["identity"].setdefault("route_file_override_sha256", None)
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")

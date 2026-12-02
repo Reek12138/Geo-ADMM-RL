@@ -1,0 +1,53 @@
+--- a/scripts/run_sarl.py
++++ b/scripts/run_sarl.py
+@@ -175,6 +175,7 @@
+                 self.batch_size = 256
+                 self.reward_weights.update(collision=-50.0, shield_intervention=-10.0)
+             if central:
++                self.reward_params['safety_reward_h_km'] = 5.0
+                 self.num_intruders = self.curriculum[0][1] - 1
+                 self.recover_kss_route = args.recover_kss_route
+ 
+@@ -325,6 +326,7 @@
+         "stability_action": "raw",
+         "critic_action_fusion": "after_perg",
+         "target_router": "gumbel",
++        "safety_reward_h_km": controller.cfg.reward_params.get("safety_reward_h_km", 2.0),
+         "neighbor_limit": controller.cfg.num_intruders,
+         "detection_range_km": 20 if paper_params else 50,
+         "steps": args.steps,
+--- a/scripts/paper_checkpoint.py
++++ b/scripts/paper_checkpoint.py
+@@ -12,7 +12,8 @@
+ OPTIMIZERS = ("actor_optimizer", "critic_optimizer")
+ IDENTITY = ("case", "seed", "device", "steps", "sim_dt_seconds", "kss_enabled",
+             "recover_kss_route", "policy_route_recovery", "stability_action",
+-            "critic_action_fusion", "target_router", "upstream_commit")
++            "critic_action_fusion", "target_router", "safety_reward_h_km",
++            "upstream_commit")
+ 
+ 
+ def save_atomic(state, path):
+@@ -64,6 +65,7 @@
+     state["identity"].setdefault("stability_action", "executed")
+     state["identity"].setdefault("critic_action_fusion", "before_perg")
+     state["identity"].setdefault("target_router", "deterministic")
++    state["identity"].setdefault("safety_reward_h_km", 2.0)
+     for name in IDENTITY:
+         if state["identity"][name] != provenance[name]:
+             raise ValueError(f"Incompatible checkpoint field: {name}")
+--- a/third_party/SARL/plugins/case_step3_SARL.py
++++ b/third_party/SARL/plugins/case_step3_SARL.py
+@@ -435,8 +435,11 @@
+         if shield_triggered:
+             r += w['shield_intervention']
+ 
+-        if inputs['collision_flag'] > 0.5:
++        collision = inputs['collision_flag'] > 0.5
++        safety_distance = p.get('safety_reward_h_km')
++        if collision or (safety_distance is not None and inputs['min_dist_km'] < safety_distance):
+             r += w['collision']
++        if collision:
+             info = "COLLISION"
+             done = True
+ 
